@@ -1,0 +1,12 @@
+{
+  "appId": "com.kolpulse.analytics",
+  "appName": "KOL Pulse",
+  "webDir": "dist",
+  "ios": {
+    "contentInset": "automatic",
+    "preferredContentMode": "mobile"
+  },
+  "android": {
+    "allowMixedContent": false
+  }
+}

@@ -1,0 +1,292 @@
+---
+---
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Awesome-AGV Rule Dependency Graph</title>
+    <script type="text/javascript" src="https://unpkg.com/vis-network/standalone/umd/vis-network.min.js"></script>
+    <style type="text/css">
+        body {
+            margin: 0;
+            padding: 0;
+            font-family: 'Inter', 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            background-color: #0f172a; /* Slate 900 */
+            color: #f8fafc; /* Slate 50 */
+            overflow: hidden;
+        }
+        #mynetwork {
+            width: 100vw;
+            height: 100vh;
+            border: none;
+        }
+        #panel {
+            position: absolute;
+            top: 24px;
+            left: 24px;
+            z-index: 100;
+            background: rgba(30, 41, 59, 0.85); /* Slate 800 */
+            backdrop-filter: blur(10px);
+            padding: 24px;
+            border-radius: 12px;
+            border: 1px solid rgba(255, 255, 255, 0.1);
+            box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.5);
+            max-width: 320px;
+        }
+        h1 { 
+            margin: 0 0 12px 0; 
+            font-size: 22px; 
+            font-weight: 600;
+            background: linear-gradient(135deg, #38bdf8, #818cf8);
+            -webkit-background-clip: text;
+            -webkit-text-fill-color: transparent;
+        }
+        p { 
+            margin: 0 0 16px 0; 
+            font-size: 14px; 
+            color: #cbd5e1; /* Slate 300 */
+            line-height: 1.5;
+        }
+        .legend {
+            margin-top: 16px;
+            border-top: 1px solid rgba(255, 255, 255, 0.1);
+            padding-top: 16px;
+        }
+        .legend-item {
+            display: flex;
+            align-items: center;
+            margin-bottom: 8px;
+            font-size: 13px;
+        }
+        .color-box {
+            width: 14px;
+            height: 14px;
+            border-radius: 4px;
+            margin-right: 12px;
+        }
+        .instruction {
+            margin-top: 16px;
+            font-size: 12px;
+            color: #94a3b8; /* Slate 400 */
+            font-style: italic;
+        }
+    </style>
+</head>
+<body>
+    <div id="panel">
+        <h1>Rule Dependencies</h1>
+        <p>Interactive visualization of the agent architectural rules and their relationships.</p>
+        
+        <div class="legend">
+            <div class="legend-item"><div class="color-box" style="background: #10b981; border: 1px solid #059669;"></div> Principles</div>
+            <div class="legend-item"><div class="color-box" style="background: #ef4444; border: 1px solid #dc2626;"></div> Mandates / Constitution</div>
+            <div class="legend-item"><div class="color-box" style="background: #3b82f6; border: 1px solid #2563eb;"></div> Idioms</div>
+            <div class="legend-item"><div class="color-box" style="background: #f59e0b; border: 1px solid #d97706;"></div> Structure</div>
+            <div class="legend-item"><div class="color-box" style="background: #8b5cf6; border: 1px solid #7c3aed;"></div> Testing / Other</div>
+        </div>
+
+        <div class="instruction">
+            Scroll to zoom. Drag to pan and reposition nodes. Hover over a node to see its filename.
+        </div>
+    </div>
+    
+    <div id="mynetwork"></div>
+
+    <script type="text/javascript">
+        var nodesData = [
+            {"id": 1, "label": "Accessibility Principles", "group": "principles", "title": "File: accessibility-principles.md"},
+            {"id": 2, "label": "API Design Principles", "group": "principles", "title": "File: api-design-principles.md"},
+            {"id": 3, "label": "Architectural Pattern", "group": "mandates", "title": "File: architectural-pattern.md"},
+            {"id": 4, "label": "Code Idioms and Conventions", "group": "idioms", "title": "File: code-idioms-and-conventions.md"},
+            {"id": 5, "label": "Code Organization Principles", "group": "principles", "title": "File: code-organization-principles.md"},
+            {"id": 6, "label": "Command Execution Principles", "group": "principles", "title": "File: command-execution-principles.md"},
+            {"id": 7, "label": "Concurrency and Threading Principles", "group": "principles", "title": "File: concurrency-and-threading-principles.md"},
+            {"id": 8, "label": "Configuration Management Principles", "group": "principles", "title": "File: configuration-management-principles.md"},
+            {"id": 9, "label": "Core Design Principles", "group": "principles", "title": "File: core-design-principles.md"},
+            {"id": 10, "label": "Data Serialization & Interchange Principles", "group": "principles", "title": "File: data-serialization-and-interchange-principles.md"},
+            {"id": 11, "label": "Database Design Principles", "group": "principles", "title": "File: database-design-principles.md"},
+            {"id": 12, "label": "Dependency Management Principles", "group": "principles", "title": "File: dependency-management-principles.md"},
+            {"id": 13, "label": "Documentation Principles", "group": "mandates", "title": "File: documentation-principles.md"},
+            {"id": 14, "label": "Error Handling Principles", "group": "principles", "title": "File: error-handling-principles.md"},
+            {"id": 15, "label": "Git Workflow Principles", "group": "principles", "title": "File: git-workflow-principles.md"},
+            {"id": 16, "label": "Logging and Observability Mandate", "group": "mandates", "title": "File: logging-and-observability-mandate.md"},
+            {"id": 17, "label": "Monitoring and Alerting Principles", "group": "principles", "title": "File: monitoring-and-alerting-principles.md"},
+            {"id": 18, "label": "Performance Optimization Principles", "group": "principles", "title": "File: performance-optimization-principles.md"},
+            {"id": 19, "label": "Project Structure", "group": "structure", "title": "File: project-structure.md"},
+            {"id": 20, "label": "Resources and Memory Management Principles", "group": "principles", "title": "File: resources-and-memory-management-principles.md"},
+            {"id": 21, "label": "Rugged Software Constitution", "group": "mandates", "title": "File: rugged-software-constitution.md"},
+            {"id": 22, "label": "Rule Priority", "group": "other", "title": "File: rule-priority.md"},
+            {"id": 23, "label": "Security Mandate", "group": "mandates", "title": "File: security-mandate.md"},
+            {"id": 24, "label": "Security Principles", "group": "principles", "title": "File: security-principles.md"},
+            {"id": 25, "label": "Testing Strategy", "group": "other", "title": "File: testing-strategy.md"}
+        ];
+        var edgesData = [
+            {"from": 1, "to": 9, "arrows": "to"},
+            {"from": 1, "to": 24, "arrows": "to"},
+            {"from": 1, "to": 25, "arrows": "to"},
+            {"from": 2, "to": 10, "arrows": "to"},
+            {"from": 2, "to": 14, "arrows": "to"},
+            {"from": 2, "to": 16, "arrows": "to"},
+            {"from": 2, "to": 23, "arrows": "to"},
+            {"from": 2, "to": 24, "arrows": "to"},
+            {"from": 3, "to": 5, "arrows": "to"},
+            {"from": 3, "to": 9, "arrows": "to"},
+            {"from": 3, "to": 11, "arrows": "to"},
+            {"from": 3, "to": 19, "arrows": "to"},
+            {"from": 3, "to": 25, "arrows": "to"},
+            {"from": 4, "to": 21, "arrows": "to"},
+            {"from": 4, "to": 9, "arrows": "to"},
+            {"from": 5, "to": 3, "arrows": "to"},
+            {"from": 5, "to": 9, "arrows": "to"},
+            {"from": 5, "to": 19, "arrows": "to"},
+            {"from": 6, "to": 23, "arrows": "to"},
+            {"from": 6, "to": 24, "arrows": "to"},
+            {"from": 9, "to": 7, "arrows": "to"},
+            {"from": 9, "to": 18, "arrows": "to"},
+            {"from": 7, "to": 14, "arrows": "to"},
+            {"from": 7, "to": 20, "arrows": "to"},
+            {"from": 7, "to": 25, "arrows": "to"},
+            {"from": 8, "to": 23, "arrows": "to"},
+            {"from": 8, "to": 24, "arrows": "to"},
+            {"from": 9, "to": 1, "arrows": "to"},
+            {"from": 9, "to": 3, "arrows": "to"},
+            {"from": 9, "to": 5, "arrows": "to"},
+            {"from": 9, "to": 13, "arrows": "to"},
+            {"from": 10, "to": 2, "arrows": "to"},
+            {"from": 10, "to": 14, "arrows": "to"},
+            {"from": 10, "to": 23, "arrows": "to"},
+            {"from": 10, "to": 24, "arrows": "to"},
+            {"from": 11, "to": 14, "arrows": "to"},
+            {"from": 11, "to": 18, "arrows": "to"},
+            {"from": 11, "to": 24, "arrows": "to"},
+            {"from": 12, "to": 23, "arrows": "to"},
+            {"from": 12, "to": 24, "arrows": "to"},
+            {"from": 13, "to": 5, "arrows": "to"},
+            {"from": 13, "to": 9, "arrows": "to"},
+            {"from": 14, "to": 2, "arrows": "to"},
+            {"from": 14, "to": 9, "arrows": "to"},
+            {"from": 14, "to": 16, "arrows": "to"},
+            {"from": 14, "to": 23, "arrows": "to"},
+            {"from": 14, "to": 24, "arrows": "to"},
+            {"from": 14, "to": 25, "arrows": "to"},
+            {"from": 15, "to": 4, "arrows": "to"},
+            {"from": 15, "to": 23, "arrows": "to"},
+            {"from": 15, "to": 25, "arrows": "to"},
+            {"from": 16, "to": 2, "arrows": "to"},
+            {"from": 16, "to": 14, "arrows": "to"},
+            {"from": 16, "to": 17, "arrows": "to"},
+            {"from": 17, "to": 14, "arrows": "to"},
+            {"from": 17, "to": 16, "arrows": "to"},
+            {"from": 17, "to": 20, "arrows": "to"},
+            {"from": 18, "to": 9, "arrows": "to"},
+            {"from": 18, "to": 7, "arrows": "to"},
+            {"from": 18, "to": 20, "arrows": "to"},
+            {"from": 19, "to": 3, "arrows": "to"},
+            {"from": 19, "to": 5, "arrows": "to"},
+            {"from": 20, "to": 9, "arrows": "to"},
+            {"from": 20, "to": 7, "arrows": "to"},
+            {"from": 20, "to": 14, "arrows": "to"},
+            {"from": 21, "to": 3, "arrows": "to"},
+            {"from": 21, "to": 14, "arrows": "to"},
+            {"from": 21, "to": 16, "arrows": "to"},
+            {"from": 21, "to": 23, "arrows": "to"},
+            {"from": 22, "to": 3, "arrows": "to"},
+            {"from": 22, "to": 4, "arrows": "to"},
+            {"from": 22, "to": 16, "arrows": "to"},
+            {"from": 22, "to": 21, "arrows": "to"},
+            {"from": 22, "to": 23, "arrows": "to"},
+            {"from": 23, "to": 24, "arrows": "to"},
+            {"from": 24, "to": 2, "arrows": "to"},
+            {"from": 24, "to": 6, "arrows": "to"},
+            {"from": 24, "to": 8, "arrows": "to"},
+            {"from": 24, "to": 14, "arrows": "to"},
+            {"from": 24, "to": 16, "arrows": "to"},
+            {"from": 25, "to": 3, "arrows": "to"},
+            {"from": 25, "to": 14, "arrows": "to"},
+            {"from": 25, "to": 19, "arrows": "to"}
+        ];
+
+        var nodes = new vis.DataSet(nodesData);
+        var edges = new vis.DataSet(edgesData);
+        var container = document.getElementById('mynetwork');
+        
+        var data = {
+            nodes: nodes,
+            edges: edges
+        };
+        
+        var options = {
+            nodes: {
+                shape: 'dot',
+                size: 18,
+                font: {
+                    size: 14,
+                    color: '#f8fafc',
+                    face: 'Inter, sans-serif'
+                },
+                borderWidth: 2,
+                shadow: { enabled: true, color: 'rgba(0,0,0,0.5)', size: 10, x: 2, y: 2 }
+            },
+            edges: {
+                width: 1.5,
+                color: { inherit: 'from', opacity: 0.6 },
+                smooth: {
+                    type: 'curvedCW',
+                    roundness: 0.2
+                },
+                arrows: {
+                    to: { enabled: true, scaleFactor: 0.8, type: 'arrow' }
+                },
+                shadow: { enabled: true, color: 'rgba(0,0,0,0.3)', size: 5, x: 1, y: 1 }
+            },
+            physics: {
+                forceAtlas2Based: {
+                    gravitationalConstant: -120,
+                    centralGravity: 0.015,
+                    springLength: 200,
+                    springConstant: 0.04
+                },
+                maxVelocity: 50,
+                solver: 'forceAtlas2Based',
+                timestep: 0.35,
+                stabilization: { iterations: 150 }
+            },
+            groups: {
+                principles: { 
+                    color: { background: '#10b981', border: '#059669', hover: { background: '#34d399', border: '#10b981' } } 
+                },
+                mandates: { 
+                    color: { background: '#ef4444', border: '#dc2626', hover: { background: '#f87171', border: '#ef4444' } } 
+                },
+                idioms: { 
+                    color: { background: '#3b82f6', border: '#2563eb', hover: { background: '#60a5fa', border: '#3b82f6' } } 
+                },
+                structure: { 
+                    color: { background: '#f59e0b', border: '#d97706', hover: { background: '#fbbf24', border: '#f59e0b' } } 
+                },
+                other: { 
+                    color: { background: '#8b5cf6', border: '#7c3aed', hover: { background: '#a78bfa', border: '#8b5cf6' } } 
+                }
+            },
+            interaction: {
+                hover: true,
+                tooltipDelay: 150,
+                zoomView: true,
+                dragView: true
+            }
+        };
+
+        var network = new vis.Network(container, data, options);
+        
+        // Emphasize connected nodes on hover
+        network.on("hoverNode", function (params) {
+            network.canvas.body.container.style.cursor = 'pointer';
+        });
+        network.on("blurNode", function (params) {
+            network.canvas.body.container.style.cursor = 'default';
+        });
+    </script>
+</body>
+</html>
