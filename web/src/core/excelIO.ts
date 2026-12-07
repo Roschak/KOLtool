@@ -754,7 +754,9 @@ export function buildDatasetFromMapping(
     projectCode: meta?.projectCode ?? fileName.replace(/\.(xlsx|xls|csv)$/i, ""),
     brandName: meta?.brandName ?? "Custom Campaign",
     subCategory: meta?.subCategory ?? "KOL Analytics",
-    gridMonth: meta?.gridMonth ?? new Date().toLocaleDateString("en-US", { month: "short" }),
+    gridMonth:
+      meta?.gridMonth ??
+      new Date().toLocaleDateString("en-US", { month: "short", year: "numeric" }),
     budgetIdr: meta?.budgetIdr ?? totalCost,
     targetKolCount: meta?.targetKolCount ?? Math.max(1, kolCount),
     targetDeliverablesCount: meta?.targetDeliverablesCount ?? Math.max(1, deliverables.length),

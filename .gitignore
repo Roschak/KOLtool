@@ -1,0 +1,43 @@
+# Dependencies
+node_modules/
+**/node_modules/
+
+# Production builds & caches
+dist/
+**/dist/
+.vite/
+**/.vite/
+coverage/
+**/coverage/
+*.tsbuildinfo
+
+# Environment & Secrets (NEVER commit secrets)
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Vercel
+.vercel/
+**/.vercel/
+
+# Client Data & Exported Reports (keep internal spreadsheets out of Git)
+*.xlsx
+*.xls
+*.csv
+*.pdf
+*.pptx
+
+# Native Mobile / Desktop build outputs (future iOS / Android / Windows)
+web/ios/App/Pods/
+web/ios/App/build/
+web/android/.gradle/
+web/android/app/build/
+
+# Logs & OS artifacts
+*.log
+npm-debug.log*
+.DS_Store
+Thumbs.db
+desktop.ini
