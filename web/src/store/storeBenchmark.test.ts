@@ -13,6 +13,7 @@ import {
   createEmptyCampaignDataset,
   createSampleCampaignDataset,
 } from "../data/sampleCampaign";
+import { createFolderRecord, purgeExpiredFolders } from "./campaignStore";
 
 describe("Sample Campaign & High-Speed Scale Benchmark", () => {
   it("creates clean empty default dataset with zero brand/client leakage", () => {
@@ -80,5 +81,17 @@ describe("Sample Campaign & High-Speed Scale Benchmark", () => {
 
     expect(kols).toHaveLength(1000);
     expect(elapsedMs).toBeLessThan(100);
+  });
+
+  it("isolates campaign folders and purges expired folders past 90 days (3 months)", () => {
+    const fresh = createFolderRecord("Campaign Baru", createEmptyCampaignDataset());
+    const expired = {
+      ...createFolderRecord("Campaign Lama", createSampleCampaignDataset()),
+      expiresAt: new Date(Date.now() - 1000).toISOString(),
+    };
+    const res = purgeExpiredFolders([fresh, expired]);
+    expect(res.purgedCount).toBe(1);
+    expect(res.active).toHaveLength(1);
+    expect(res.active[0]?.name).toBe("Campaign Baru");
   });
 });

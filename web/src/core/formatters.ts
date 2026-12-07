@@ -1,8 +1,8 @@
 /**
- * Fast, locale-consistent formatters with zero Intl re-instantiation overhead.
+ * Exact, non-rounding locale formatters so every metric displays real data as-is.
  */
-const idIntFormatter = new Intl.NumberFormat("id-ID", {
-  maximumFractionDigits: 0,
+const idExactFormatter = new Intl.NumberFormat("id-ID", {
+  maximumFractionDigits: 2,
 });
 
 const idDecimalFormatter = new Intl.NumberFormat("id-ID", {
@@ -12,21 +12,20 @@ const idDecimalFormatter = new Intl.NumberFormat("id-ID", {
 
 export function formatNumber(value: number | null | undefined): string {
   if (value === null || value === undefined || !Number.isFinite(value)) return "—";
-  return idIntFormatter.format(Math.round(value));
+  return idExactFormatter.format(value);
 }
 
+/**
+ * Preserved export name, intentionally returning exact unrounded numbers
+ * per client requirement ("data jangan dibulatkan").
+ */
 export function formatCompactNumber(value: number | null | undefined): string {
-  if (value === null || value === undefined || !Number.isFinite(value)) return "—";
-  const abs = Math.abs(value);
-  if (abs >= 1_000_000_000) return `${(value / 1_000_000_000).toFixed(2)}B`;
-  if (abs >= 1_000_000) return `${(value / 1_000_000).toFixed(2)}M`;
-  if (abs >= 1_000) return `${(value / 1_000).toFixed(1)}K`;
-  return idIntFormatter.format(Math.round(value));
+  return formatNumber(value);
 }
 
 export function formatCurrencyIdr(value: number | null | undefined): string {
   if (value === null || value === undefined || !Number.isFinite(value)) return "—";
-  return `Rp ${idIntFormatter.format(Math.round(value))}`;
+  return `Rp ${idExactFormatter.format(value)}`;
 }
 
 export function formatPercent(value: number | null | undefined, decimals = 2): string {

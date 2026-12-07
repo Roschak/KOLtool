@@ -35,6 +35,16 @@ web/ios/App/build/
 web/android/.gradle/
 web/android/app/build/
 
+# Python Backend & Local DB
+backend/.venv/
+backend/__pycache__/
+**/__pycache__/
+*.pyc
+backend/data/
+*.db
+*.sqlite
+*.sqlite3
+
 # Logs & OS artifacts
 *.log
 npm-debug.log*

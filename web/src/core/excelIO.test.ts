@@ -14,6 +14,10 @@ const REAL_WORKBOOK_PATH = path.resolve(
   __dirname,
   "../../../LDB_LRP_SK_11_26_CICAPLAST - VD.xlsx"
 );
+const CLIENT_CSV_PATH = path.resolve(
+  __dirname,
+  "../../../contoh-client/kol-report.csv"
+);
 
 describe("Excel/CSV Importer & Exporter", () => {
   it("parses the real LDB_LRP_SK_11_26_CICAPLAST - VD.xlsx workbook with 100% metric accuracy", () => {
@@ -29,7 +33,9 @@ describe("Excel/CSV Importer & Exporter", () => {
     expect(parsed.dataset).not.toBeNull();
 
     const ds = parsed.dataset!;
-    expect(ds.deliverables).toHaveLength(400);
+    // 400 rows in Final Report contain 2 duplicate URLs (rows 280 & 323); deduplication keeps 398 unique posts!
+    expect(ds.deliverables).toHaveLength(398);
+    expect(parsed.diagnostics.duplicateLinksCount).toBe(2);
     expect(ds.config.brandName).toBe("LA ROCHE POSAY");
     expect(ds.config.targetKolCount).toBe(200);
     expect(ds.phasePacing.length).toBeGreaterThanOrEqual(4);
@@ -43,14 +49,12 @@ describe("Excel/CSV Importer & Exporter", () => {
     const kols = aggregateKolSummaries(ds.deliverables);
     const overview = computeCampaignOverview(ds.deliverables, kols, ds.config);
 
-    // Verify exact totals observed in Final Report sheet header!
-    expect(overview.totalViews).toBe(32_951_658);
-    expect(overview.totalLikes).toBe(66_818);
-    expect(overview.totalComments).toBe(2_736);
-    expect(overview.totalShares).toBe(11_916);
+    // Exact deduplicated totals (minus duplicated rows 280 & 323: 192 views, 7 likes, 1 comment, 1 share)
+    expect(overview.totalViews).toBe(32_951_466);
+    expect(overview.totalLikes).toBe(66_811);
+    expect(overview.totalComments).toBe(2_735);
+    expect(overview.totalShares).toBe(11_915);
     expect(overview.totalSaves).toBe(7_889);
-    // Note: Excel row 1 engagement total in sheet was 73,741 because some rows lacked formula recalc,
-    // while exact sum of likes+comments+shares+saves across 400 rows is >= 73,741 and finite!
     expect(overview.totalEngagement).toBeGreaterThanOrEqual(73_741);
     expect(Number.isFinite(overview.totalEngagement)).toBe(true);
   });
@@ -69,12 +73,12 @@ describe("Excel/CSV Importer & Exporter", () => {
     const exportedBuf = await xlsxBlob.arrayBuffer();
     const reParsed = parseSpreadsheetBuffer(exportedBuf, "exported.xlsx");
     expect(reParsed.mode).toBe("ldb-workbook");
-    expect(reParsed.dataset?.deliverables).toHaveLength(400);
+    expect(reParsed.dataset?.deliverables).toHaveLength(398);
 
     const csvBlob = exportDeliverablesCsvBlob(ds);
     const csvText = await csvBlob.text();
     const lines = csvText.trim().split("\n");
-    expect(lines).toHaveLength(401); // 1 header + 400 rows
+    expect(lines).toHaveLength(399); // 1 header + 398 unique rows
   }, 15_000);
 
   it("auto-detects and maps generic CSV/Excel with messy Indonesian formatting & #DIV/0!", () => {
@@ -90,7 +94,8 @@ describe("Excel/CSV Importer & Exporter", () => {
     const buf = XLSX.write(wb, { type: "array", bookType: "xlsx" }) as ArrayBuffer;
 
     const parsed = parseSpreadsheetBuffer(buf, "custom_agency.xlsx");
-    expect(parsed.mode).toBe("generic-tabular");
+    expect(parsed.mode).toBe("auto-mapped");
+    expect(parsed.dataset).not.toBeNull();
     expect(parsed.previews).toHaveLength(1);
 
     const preview = parsed.previews[0]!;
@@ -124,5 +129,29 @@ describe("Excel/CSV Importer & Exporter", () => {
     const parsed = parseSpreadsheetBuffer(buf, "empty.xlsx");
     expect(parsed.previews).toHaveLength(0);
     expect(parsed.diagnostics.warnings.length).toBeGreaterThan(0);
+  });
+
+  it("auto-identifies contoh-client/kol-report.csv without manual mapping and preserves unavailable null rows", () => {
+    expect(fs.existsSync(CLIENT_CSV_PATH)).toBe(true);
+    const fileBuf = fs.readFileSync(CLIENT_CSV_PATH);
+    const arrayBuf = fileBuf.buffer.slice(
+      fileBuf.byteOffset,
+      fileBuf.byteOffset + fileBuf.byteLength
+    );
+
+    const parsed = parseSpreadsheetBuffer(arrayBuf, "kol-report.csv");
+    expect(parsed.mode).toBe("auto-mapped");
+    expect(parsed.dataset).not.toBeNull();
+
+    const ds = parsed.dataset!;
+    expect(ds.deliverables).toHaveLength(85);
+    // Ensure Last Updated was NOT wrongly mapped to postDate!
+    expect(ds.deliverables[0]?.postDate).toBeNull();
+    expect(ds.deliverables[0]?.lastUpdatedUtc).toContain("2026-12-07T");
+    // Ensure row 10 unavailable post keeps null metrics (never invented as 0)
+    const unavailableRow = ds.deliverables.find((d) => d.metricsStatus === "unavailable");
+    expect(unavailableRow).toBeDefined();
+    expect(unavailableRow?.actualViews).toBeNull();
+    expect(unavailableRow?.likes).toBeNull();
   });
 });

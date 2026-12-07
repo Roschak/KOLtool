@@ -11,6 +11,7 @@ import {
 import { lazy, Suspense, useState } from "react";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { FilterBar } from "./components/FilterBar";
+import { FolderBar } from "./components/FolderBar";
 import { OverviewPage } from "./pages/OverviewPage";
 import { KolPerformancePage } from "./pages/KolPerformancePage";
 import { ContentPerformancePage } from "./pages/ContentPerformancePage";
@@ -171,6 +172,17 @@ function DashboardShell() {
 
         {/* Page Body */}
         <main className="mx-auto w-full max-w-7xl flex-1 space-y-4 px-4 pb-24 pt-4 lg:px-6 lg:pb-8">
+          <FolderBar
+            folders={store.folders}
+            activeFolder={store.activeFolder}
+            purgedCount={store.purgedFoldersCount}
+            onSelect={store.selectFolder}
+            onCreate={(name) => {
+              store.createFolder(name);
+            }}
+            onDelete={store.deleteFolder}
+          />
+
           {showGlobalFilters && (
             <FilterBar
               filters={store.filters}
@@ -208,6 +220,7 @@ function DashboardShell() {
               rows={store.filteredDeliverables}
               bestContent={store.overview.bestContent}
               lowestContent={store.overview.lowestContent}
+              onUpdateDeliverable={store.updateDeliverable}
             />
           )}
 
@@ -221,7 +234,9 @@ function DashboardShell() {
             >
               <ImportDataPage
                 currentDataset={store.dataset}
+                activeFolderName={store.activeFolder.name}
                 onApplyDataset={store.setDataset}
+                onScrapedItems={store.appendScrapedDeliverables}
                 onLoadDemo={store.resetToSample}
                 onClearData={store.clearDataset}
                 onDoneNavigate={() => setActiveTab("overview")}

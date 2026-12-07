@@ -363,7 +363,9 @@ export function KolPerformancePage({ kols, tiers }: KolPerformancePageProps) {
                     <div>
                       <p className="text-slate-400">Shares/Saves</p>
                       <p className="font-semibold text-slate-900">
-                        {formatNumber(d.shares + (d.saves ?? 0))}
+                        {d.shares === null && d.saves === null
+                          ? "Hidden"
+                          : formatNumber((d.shares ?? 0) + (d.saves ?? 0))}
                       </p>
                     </div>
                   </div>

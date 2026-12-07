@@ -7,6 +7,7 @@ import type {
   FilterState,
   KolSummary,
   KolTier,
+  MetricsStatus,
   PersonaQuotaRow,
   PlatformPerformanceRow,
   RawDeliverableInput,
@@ -38,8 +39,19 @@ export function cleanNonNeg(value: number | null | undefined): number {
 }
 
 /**
+ * Sanitizes nullable numeric input, preserving null for hidden/missing social metrics.
+ */
+export function nullableNonNeg(value: number | null | undefined): number | null {
+  if (value === null || value === undefined) return null;
+  if (typeof value !== "number" || !Number.isFinite(value) || value < 0) {
+    return null;
+  }
+  return value;
+}
+
+/**
  * Normalizes social post URLs (strips TikTok/Instagram tracking query parameters)
- * so duplicate or mirrored URLs match deterministically.
+ * while preserving case-sensitive Instagram shortcodes.
  */
 export function normalizePostUrl(rawUrl: string | undefined | null): string {
   const trimmed = (rawUrl ?? "").trim();
@@ -55,19 +67,18 @@ export function normalizePostUrl(rawUrl: string | undefined | null): string {
       return `https://${host}${cleanPath.toLowerCase()}`;
     }
     if (host.includes("instagram.com")) {
-      // Instagram shortcodes (/reel/DfWK6UisyUH) are case-sensitive!
       return `https://${host}${cleanPath}`;
     }
     return `https://${host}${cleanPath}${url.search}`;
   } catch {
-    return trimmed.toLowerCase().split("?")[0] ?? "";
+    return trimmed.split("?")[0] ?? "";
   }
 }
 
 /**
  * Infers KOL tier from explicit tier text or follower count using industry thresholds.
  */
-export function resolveKolTier(rawTier: string | undefined, followers: number): KolTier {
+export function resolveKolTier(rawTier: string | undefined, followers: number | null): KolTier {
   const upper = (rawTier ?? "").trim().toUpperCase();
   if (upper.includes("MEGA")) return "MEGA";
   if (upper.includes("MACRO")) return "MACRO";
@@ -75,10 +86,11 @@ export function resolveKolTier(rawTier: string | undefined, followers: number): 
   if (upper.includes("MICRO")) return "MICRO";
   if (upper.includes("NANO")) return "NANO";
 
-  if (followers >= 1_000_000) return "MEGA";
-  if (followers >= 100_000) return "MACRO";
-  if (followers >= 50_000) return "MID";
-  if (followers >= 10_000) return "MICRO";
+  const count = followers ?? 0;
+  if (count >= 1_000_000) return "MEGA";
+  if (count >= 100_000) return "MACRO";
+  if (count >= 50_000) return "MID";
+  if (count >= 10_000) return "MICRO";
   return "NANO";
 }
 
@@ -93,23 +105,50 @@ export function resolvePlatform(rawPlatform: string | undefined, linkPost?: stri
   return "Other";
 }
 
+function inferMetricsStatus(
+  explicit: MetricsStatus | undefined,
+  platform: SocialPlatform,
+  actualViews: number | null,
+  likes: number | null,
+  comments: number | null,
+  shares: number | null,
+  saves: number | null
+): MetricsStatus {
+  if (explicit) return explicit;
+  if (actualViews === null) return "unavailable";
+  if (
+    platform === "Instagram" &&
+    (likes === null || shares === null || saves === null)
+  ) {
+    return "hidden_metrics";
+  }
+  if (likes === null || comments === null || shares === null || saves === null) {
+    return "partial";
+  }
+  return "complete";
+}
+
 /**
- * Normalizes a raw deliverable record and computes all row-level KPIs safely.
+ * Normalizes a raw deliverable record and computes all row-level KPIs safely without rounding raw values.
  */
 export function computeDeliverableRow(raw: RawDeliverableInput, index: number): ContentDeliverableRow {
-  const followers = cleanNonNeg(raw.followers);
-  const actualViews = cleanNonNeg(raw.actualViews);
+  const followers = nullableNonNeg(raw.followers);
+  const actualViews = nullableNonNeg(raw.actualViews);
   const boostedViews = cleanNonNeg(raw.boostedViews);
-  const organicViews = Math.max(0, actualViews - boostedViews);
+  const organicViews = actualViews === null ? null : Math.max(0, actualViews - boostedViews);
   const rateIdr = cleanNonNeg(raw.rateIdr);
   const kpiViewsTarget = cleanNonNeg(raw.kpiViewsTarget);
-  const likes = raw.likes === null ? null : cleanNonNeg(raw.likes);
-  const comments = cleanNonNeg(raw.comments);
-  const shares = cleanNonNeg(raw.shares);
-  const saves = raw.saves === null ? null : cleanNonNeg(raw.saves);
-  const engagement = (likes ?? 0) + comments + shares + (saves ?? 0);
+  const likes = nullableNonNeg(raw.likes);
+  const comments = nullableNonNeg(raw.comments);
+  const shares = nullableNonNeg(raw.shares);
+  const saves = nullableNonNeg(raw.saves);
 
-  // If impressions/reach were not explicitly supplied in raw report, keep 0 unless provided
+  const hasAnyEngagement =
+    likes !== null || comments !== null || shares !== null || saves !== null;
+  const engagement = hasAnyEngagement
+    ? (likes ?? 0) + (comments ?? 0) + (shares ?? 0) + (saves ?? 0)
+    : null;
+
   const impressions = cleanNonNeg(raw.impressions);
   const reach = cleanNonNeg(raw.reach);
 
@@ -120,12 +159,29 @@ export function computeDeliverableRow(raw: RawDeliverableInput, index: number): 
   const persona = (raw.persona ?? "").trim() || "Uncategorized";
   const linkPost = (raw.linkPost ?? "").trim();
 
-  const achievementPct = safeDiv(actualViews * 100, kpiViewsTarget, 2);
-  const erByFollowersPct = safeDiv(engagement * 100, followers, 4);
-  const erByViewsPct = safeDiv(engagement * 100, actualViews, 4);
+  const achievementPct =
+    actualViews !== null ? safeDiv(actualViews * 100, kpiViewsTarget, 2) : null;
+  const erByFollowersPct =
+    engagement !== null && followers !== null
+      ? safeDiv(engagement * 100, followers, 4)
+      : null;
+  const erByViewsPct =
+    engagement !== null && actualViews !== null
+      ? safeDiv(engagement * 100, actualViews, 4)
+      : null;
   const cpvTargetIdr = safeDiv(rateIdr, kpiViewsTarget, 2);
-  const cpvActualIdr = safeDiv(rateIdr, actualViews, 2);
-  const cpeIdr = safeDiv(rateIdr, engagement, 2);
+  const cpvActualIdr = actualViews !== null ? safeDiv(rateIdr, actualViews, 2) : null;
+  const cpeIdr = engagement !== null ? safeDiv(rateIdr, engagement, 2) : null;
+
+  const metricsStatus = inferMetricsStatus(
+    raw.metricsStatus,
+    platform,
+    actualViews,
+    likes,
+    comments,
+    shares,
+    saves
+  );
 
   return {
     id: raw.id ?? `del-${index + 1}`,
@@ -158,6 +214,10 @@ export function computeDeliverableRow(raw: RawDeliverableInput, index: number): 
     shares,
     saves,
     engagement,
+    metricsStatus,
+    metricSource: (raw.metricSource ?? "").trim(),
+    remarks: (raw.remarks ?? "").trim(),
+    lastUpdatedUtc: raw.lastUpdatedUtc ?? null,
     kpiViewsTarget,
     achievementPct,
     erByFollowersPct,
@@ -181,6 +241,59 @@ export function computeDeliverableRow(raw: RawDeliverableInput, index: number): 
     picName: (raw.picName ?? "").trim(),
     approvalStatus: (raw.approvalStatus ?? "").trim(),
     productionStatus: (raw.productionStatus ?? "").trim(),
+  };
+}
+
+function rowQualityScore(row: ContentDeliverableRow): number {
+  let score = 0;
+  if (row.normalizedUrl && row.username && row.normalizedUrl.toLowerCase().includes(row.username.toLowerCase())) {
+    score += 100;
+  }
+  if (row.actualViews !== null) score += 10;
+  if (row.likes !== null) score += 5;
+  if (row.comments !== null) score += 2;
+  if (row.shares !== null) score += 2;
+  if (row.saves !== null) score += 2;
+  if (row.followers !== null) score += 2;
+  score += Math.min(1, (row.actualViews ?? 0) / 1_000_000_000);
+  return score;
+}
+
+/**
+ * Deduplicates deliverables by normalizedUrl so a single post URL is never double-counted.
+ */
+export function deduplicateDeliverables(rows: readonly ContentDeliverableRow[]): {
+  rows: ContentDeliverableRow[];
+  duplicatesRemoved: number;
+  duplicateUrls: string[];
+} {
+  const byUrl = new Map<string, ContentDeliverableRow>();
+  const noUrlRows: ContentDeliverableRow[] = [];
+  const dupSet = new Set<string>();
+  let duplicatesRemoved = 0;
+
+  for (const row of rows) {
+    if (!row.normalizedUrl) {
+      noUrlRows.push(row);
+      continue;
+    }
+    const existing = byUrl.get(row.normalizedUrl);
+    if (!existing) {
+      byUrl.set(row.normalizedUrl, row);
+      continue;
+    }
+    duplicatesRemoved += 1;
+    dupSet.add(row.normalizedUrl);
+    if (rowQualityScore(row) > rowQualityScore(existing)) {
+      byUrl.set(row.normalizedUrl, row);
+    }
+  }
+
+  const combined = [...byUrl.values(), ...noUrlRows].sort((a, b) => a.rowSeq - b.rowSeq);
+  return {
+    rows: combined.map((row, idx) => ({ ...row, rowSeq: idx + 1 })),
+    duplicatesRemoved,
+    duplicateUrls: Array.from(dupSet),
   };
 }
 
@@ -240,13 +353,13 @@ export function aggregateKolSummaries(rows: readonly ContentDeliverableRow[]): K
 
     for (const item of deliverables) {
       totalCostIdr += item.rateIdr;
-      totalViews += item.actualViews;
-      totalOrganicViews += item.organicViews;
+      totalViews += item.actualViews ?? 0;
+      totalOrganicViews += item.organicViews ?? 0;
       totalImpressions += item.impressions;
       totalReach += item.reach;
-      totalEngagement += item.engagement;
-      if (item.followers > maxFollowers) maxFollowers = item.followers;
-      if (item.actualViews > bestContent.actualViews) bestContent = item;
+      totalEngagement += item.engagement ?? 0;
+      if ((item.followers ?? 0) > maxFollowers) maxFollowers = item.followers ?? 0;
+      if ((item.actualViews ?? -1) > (bestContent.actualViews ?? -1)) bestContent = item;
       usernameSet.add(item.username);
       platformSet.add(item.platform);
     }
@@ -273,8 +386,8 @@ export function aggregateKolSummaries(rows: readonly ContentDeliverableRow[]): K
       totalImpressions,
       totalReach,
       totalEngagement,
-      avgViewsPerContent: Math.round(totalViews / count),
-      avgEngagementPerContent: Math.round(totalEngagement / count),
+      avgViewsPerContent: Number((totalViews / count).toFixed(2)),
+      avgEngagementPerContent: Number((totalEngagement / count).toFixed(2)),
       erPct: safeDiv(totalEngagement * 100, totalViews, 4),
       cpvActualIdr: safeDiv(totalCostIdr, totalViews, 2),
       cpeIdr: safeDiv(totalCostIdr, totalEngagement, 2),
@@ -306,6 +419,7 @@ export function computeCampaignOverview(
   let totalShares = 0;
   let totalSaves = 0;
   let totalEngagement = 0;
+  let hiddenMetricsCount = 0;
   let totalCostIdr = 0;
   let totalFollowersSum = 0;
 
@@ -313,25 +427,35 @@ export function computeCampaignOverview(
   let lowestContent: ContentDeliverableRow | null = null;
 
   for (const row of rows) {
-    totalViews += row.actualViews;
-    totalOrganicViews += row.organicViews;
+    totalViews += row.actualViews ?? 0;
+    totalOrganicViews += row.organicViews ?? 0;
     totalBoostedViews += row.boostedViews;
     totalTraackrViews += row.traackrViews;
     totalImpressions += row.impressions;
     totalReach += row.reach;
     totalLikes += row.likes ?? 0;
-    totalComments += row.comments;
-    totalShares += row.shares;
+    totalComments += row.comments ?? 0;
+    totalShares += row.shares ?? 0;
     totalSaves += row.saves ?? 0;
-    totalEngagement += row.engagement;
+    totalEngagement += row.engagement ?? 0;
     totalCostIdr += row.rateIdr;
-    totalFollowersSum += row.followers;
+    totalFollowersSum += row.followers ?? 0;
 
-    if (!bestContent || row.actualViews > bestContent.actualViews) {
-      bestContent = row;
+    if (
+      row.metricsStatus === "hidden_metrics" ||
+      row.metricsStatus === "partial" ||
+      row.metricsStatus === "unavailable"
+    ) {
+      hiddenMetricsCount += 1;
     }
-    if (!lowestContent || row.actualViews < lowestContent.actualViews) {
-      lowestContent = row;
+
+    if (row.actualViews !== null) {
+      if (!bestContent || row.actualViews > (bestContent.actualViews ?? -1)) {
+        bestContent = row;
+      }
+      if (!lowestContent || row.actualViews < (lowestContent.actualViews ?? Infinity)) {
+        lowestContent = row;
+      }
     }
   }
 
@@ -343,7 +467,6 @@ export function computeCampaignOverview(
   const viewsAchievementPct = safeDiv(totalViews * 100, config.targetViewsKpi, 2);
   const engagementAchievementPct = safeDiv(totalEngagement * 100, config.targetEngagementKpi, 2);
 
-  // Overall campaign achievement averages active KPI achievement dimensions
   const activeAchievements = [
     contentDeliveryAchievementPct,
     viewsAchievementPct,
@@ -371,9 +494,10 @@ export function computeCampaignOverview(
     totalShares,
     totalSaves,
     totalEngagement,
+    hiddenMetricsCount,
     totalCostIdr,
-    avgViewsPerContent: count > 0 ? Math.round(totalViews / count) : 0,
-    avgEngagementPerContent: count > 0 ? Math.round(totalEngagement / count) : 0,
+    avgViewsPerContent: count > 0 ? Number((totalViews / count).toFixed(2)) : 0,
+    avgEngagementPerContent: count > 0 ? Number((totalEngagement / count).toFixed(2)) : 0,
     overallErByViewsPct: safeDiv(totalEngagement * 100, totalViews, 4),
     overallErByFollowersPct: safeDiv(totalEngagement * 100, totalFollowersSum, 4),
     cpvActualIdr: safeDiv(totalCostIdr, totalViews, 2),
@@ -414,8 +538,8 @@ export function computeTierBreakdown(rows: readonly ContentDeliverableRow[]): Ti
     let totalEngagement = 0;
     for (const item of entry.items) {
       totalCostIdr += item.rateIdr;
-      totalViews += item.actualViews;
-      totalEngagement += item.engagement;
+      totalViews += item.actualViews ?? 0;
+      totalEngagement += item.engagement ?? 0;
     }
 
     const count = entry.items.length;
@@ -426,8 +550,8 @@ export function computeTierBreakdown(rows: readonly ContentDeliverableRow[]): Ti
       totalCostIdr,
       totalViews,
       totalEngagement,
-      avgViewsPerContent: Math.round(totalViews / count),
-      avgEngagementPerContent: Math.round(totalEngagement / count),
+      avgViewsPerContent: Number((totalViews / count).toFixed(2)),
+      avgEngagementPerContent: Number((totalEngagement / count).toFixed(2)),
       avgErByViewsPct: safeDiv(totalEngagement * 100, totalViews, 4),
       cpvActualIdr: safeDiv(totalCostIdr, totalViews, 2),
       cpeIdr: safeDiv(totalCostIdr, totalEngagement, 2),
@@ -446,7 +570,7 @@ export function computePlatformBreakdown(
   let grandViews = 0;
 
   for (const row of rows) {
-    grandViews += row.actualViews;
+    grandViews += row.actualViews ?? 0;
     const list = bucket.get(row.platform);
     if (list) list.push(row);
     else bucket.set(row.platform, [row]);
@@ -457,8 +581,8 @@ export function computePlatformBreakdown(
     let totalViews = 0;
     let totalEngagement = 0;
     for (const item of items) {
-      totalViews += item.actualViews;
-      totalEngagement += item.engagement;
+      totalViews += item.actualViews ?? 0;
+      totalEngagement += item.engagement ?? 0;
     }
     const count = items.length;
     out.push({
@@ -466,8 +590,8 @@ export function computePlatformBreakdown(
       deliverablesCount: count,
       totalViews,
       totalEngagement,
-      avgViewsPerContent: Math.round(totalViews / count),
-      avgEngagementPerContent: Math.round(totalEngagement / count),
+      avgViewsPerContent: Number((totalViews / count).toFixed(2)),
+      avgEngagementPerContent: Number((totalEngagement / count).toFixed(2)),
       avgErByViewsPct: safeDiv(totalEngagement * 100, totalViews, 4),
       shareOfViewsPct: safeDiv(totalViews * 100, grandViews, 2) ?? 0,
     });
@@ -499,8 +623,8 @@ export function computeDailyTrend(rows: readonly ContentDeliverableRow[]): Daily
       bucket.set(dateKey, entry);
     }
     entry.deliverablesCount += 1;
-    entry.views += row.actualViews;
-    entry.engagement += row.engagement;
+    entry.views += row.actualViews ?? 0;
+    entry.engagement += row.engagement ?? 0;
   }
 
   return Array.from(bucket.values()).sort((a, b) => a.date.localeCompare(b.date));
@@ -523,12 +647,11 @@ export function computePersonaBreakdown(
       bucket.set(key, entry);
     }
     entry.kols.add(row.kolCanonicalName.toLowerCase());
-    entry.views += row.actualViews;
-    entry.eng += row.engagement;
+    entry.views += row.actualViews ?? 0;
+    entry.eng += row.engagement ?? 0;
     entry.count += 1;
   }
 
-  // Ensure target-only personas also appear if zero actuals
   for (const targetPersona of Object.keys(personaTargets)) {
     if (!bucket.has(targetPersona)) {
       bucket.set(targetPersona, { kols: new Set<string>(), views: 0, eng: 0, count: 0 });
@@ -581,7 +704,6 @@ export function generateCampaignInsights(
     ];
   }
 
-  // 1. Views KPI Achievement
   if (overview.viewsAchievementPct !== null) {
     const pct = overview.viewsAchievementPct;
     const isHit = pct >= 100;
@@ -599,7 +721,6 @@ export function generateCampaignInsights(
     });
   }
 
-  // 2. Top KOL Concentration
   const topKol = kols[0];
   if (topKol && overview.totalViews > 0) {
     const sharePct = (topKol.totalViews / overview.totalViews) * 100;
@@ -616,7 +737,6 @@ export function generateCampaignInsights(
     });
   }
 
-  // 3. Platform Dominance
   if (platforms.length >= 2) {
     const lead = platforms[0];
     const runner = platforms[1];
@@ -632,7 +752,6 @@ export function generateCampaignInsights(
     }
   }
 
-  // 4. Most Cost-Efficient Tier (lowest CPV)
   const tiersWithCpv = tiers.filter((t) => t.cpvActualIdr !== null && t.cpvActualIdr > 0);
   if (tiersWithCpv.length > 0) {
     const bestTier = tiersWithCpv.reduce((best, cur) =>
@@ -641,14 +760,24 @@ export function generateCampaignInsights(
     insights.push({
       id: "best-tier-cpv",
       severity: "positive",
-      title: `Tier paling efisien: ${bestTier.tier} (CPV Rp ${Math.round(bestTier.cpvActualIdr ?? 0).toLocaleString("id-ID")})`,
+      title: `Tier paling efisien: ${bestTier.tier} (CPV Rp ${bestTier.cpvActualIdr?.toLocaleString("id-ID") ?? "—"})`,
       detail: `Tier ${bestTier.tier} menghasilkan ${bestTier.totalViews.toLocaleString("id-ID")} views dari ${bestTier.deliverablesCount} konten dengan rata-rata ${bestTier.avgViewsPerContent.toLocaleString("id-ID")} views/konten.`,
-      metricBadge: `CPV Rp ${Math.round(bestTier.cpvActualIdr ?? 0).toLocaleString("id-ID")}`,
+      metricBadge: `CPV Rp ${bestTier.cpvActualIdr?.toLocaleString("id-ID") ?? "—"}`,
       recommendation: `Tingkatkan porsi alokasi KOL tier ${bestTier.tier} untuk memaksimalkan efisiensi biaya per view.`,
     });
   }
 
-  // 5. Underperforming Content Alert
+  if (overview.hiddenMetricsCount > 0) {
+    insights.push({
+      id: "hidden-ig-metrics",
+      severity: "warning",
+      title: `${overview.hiddenMetricsCount} konten memiliki metrik hidden/parsial (Meta/IG)`,
+      detail: `Sebagian metrik likes, shares, atau saves disembunyikan atau tidak diekspos publik oleh platform. Nilai dibiarkan apa adanya (tidak diubah menjadi 0).`,
+      metricBadge: `${overview.hiddenMetricsCount} Parsial/Hidden`,
+      recommendation: "Lengkapi melalui koneksi Instagram Graph API (izin kreator) atau edit manual di tab Content.",
+    });
+  }
+
   const zeroViewCount = kols.reduce(
     (acc, k) => acc + k.deliverables.filter((d) => d.actualViews === 0).length,
     0

@@ -1,0 +1,355 @@
+import type { MetricsStatus, RawDeliverableInput } from "../core/types";
+import { resolvePlatform } from "../core/kpiEngine";
+
+export interface BackendDeviceInfo {
+  device_id: string;
+  device_name: string;
+  last_seen_at: string;
+  is_online?: boolean;
+}
+
+export interface BackendAuthSession {
+  baseUrl: string;
+  token: string;
+  email: string;
+  role: string;
+  deviceId: string;
+  maxDevices: number;
+  connectedCount: number;
+  onlineCount: number;
+  activeDevices: BackendDeviceInfo[];
+}
+
+export interface MaxDevicesConflictError {
+  kind: "max_devices";
+  message: string;
+  activeDevices: BackendDeviceInfo[];
+}
+
+const SESSION_STORAGE_KEY = "kol_pulse_backend_session_v1";
+const DEVICE_ID_KEY = "kol_pulse_device_id_v1";
+
+export function getOrCreateDeviceId(): string {
+  try {
+    const existing = localStorage.getItem(DEVICE_ID_KEY);
+    if (existing) return existing;
+    const generated = `dev-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+    localStorage.setItem(DEVICE_ID_KEY, generated);
+    return generated;
+  } catch {
+    return `dev-ephemeral-${Math.random().toString(36).slice(2, 8)}`;
+  }
+}
+
+export function loadSavedBackendSession(): BackendAuthSession | null {
+  try {
+    const raw = localStorage.getItem(SESSION_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as BackendAuthSession;
+    return parsed?.token && parsed?.baseUrl ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+export function saveBackendSession(session: BackendAuthSession | null): void {
+  try {
+    if (!session) {
+      localStorage.removeItem(SESSION_STORAGE_KEY);
+    } else {
+      localStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(session));
+    }
+  } catch {
+    // Ignore storage quota restrictions
+  }
+}
+
+function normalizeBaseUrl(url: string): string {
+  return url.trim().replace(/\/+$/, "");
+}
+
+export async function backendHealthCheck(baseUrl: string): Promise<boolean> {
+  const res = await fetch(`${normalizeBaseUrl(baseUrl)}/health`, { method: "GET" });
+  return res.ok;
+}
+
+export async function backendRegister(
+  baseUrl: string,
+  email: string,
+  password: string
+): Promise<void> {
+  const res = await fetch(`${normalizeBaseUrl(baseUrl)}/api/auth/register`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ email, password }),
+  });
+  if (!res.ok) {
+    const err = (await res.json().catch(() => ({}))) as { detail?: string };
+    throw new Error(err.detail ?? "Gagal mendaftar akun.");
+  }
+}
+
+export async function backendLogin(
+  baseUrl: string,
+  email: string,
+  password: string,
+  deviceName: string,
+  replaceDeviceId?: string
+): Promise<BackendAuthSession | MaxDevicesConflictError> {
+  const deviceId = getOrCreateDeviceId();
+  const cleanUrl = normalizeBaseUrl(baseUrl);
+  const res = await fetch(`${cleanUrl}/api/auth/login`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      email,
+      password,
+      device_id: deviceId,
+      device_name: deviceName,
+      replace_device_id: replaceDeviceId || null,
+    }),
+  });
+
+  if (res.status === 409) {
+    const payload = (await res.json()) as {
+      detail?: { message?: string; active_devices?: BackendDeviceInfo[] };
+    };
+    return {
+      kind: "max_devices",
+      message: payload.detail?.message ?? "Akun sudah aktif di 2 perangkat.",
+      activeDevices: payload.detail?.active_devices ?? [],
+    };
+  }
+
+  if (!res.ok) {
+    const err = (await res.json().catch(() => ({}))) as { detail?: string };
+    throw new Error(err.detail ?? "Login gagal.");
+  }
+
+  const data = (await res.json()) as {
+    token: string;
+    user: { email: string; role?: string };
+    max_devices?: number;
+    connected_count?: number;
+    online_count?: number;
+    active_devices: BackendDeviceInfo[];
+  };
+
+  const session: BackendAuthSession = {
+    baseUrl: cleanUrl,
+    token: data.token,
+    email: data.user.email,
+    role: data.user.role ?? "agency",
+    deviceId,
+    maxDevices: data.max_devices ?? 3,
+    connectedCount: data.connected_count ?? data.active_devices.length,
+    onlineCount: data.online_count ?? data.active_devices.length,
+    activeDevices: data.active_devices,
+  };
+  saveBackendSession(session);
+  return session;
+}
+
+export async function backendAdminCreateUser(
+  session: BackendAuthSession,
+  email: string,
+  password: string,
+  role: "agency" | "superadmin" = "agency"
+): Promise<{ user_id: string; email: string; role: string }> {
+  const res = await fetch(`${session.baseUrl}/api/admin/users`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${session.token}`,
+    },
+    body: JSON.stringify({ email, password, role }),
+  });
+  if (!res.ok) {
+    const err = (await res.json().catch(() => ({}))) as { detail?: string };
+    throw new Error(err.detail ?? "Gagal membuat akun.");
+  }
+  return (await res.json()) as { user_id: string; email: string; role: string };
+}
+
+export async function backendAdminInitSupabaseBucket(
+  session: BackendAuthSession
+): Promise<{ configured: boolean; bucket: string; status: string; message?: string }> {
+  const res = await fetch(`${session.baseUrl}/api/admin/supabase/init-bucket`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${session.token}` },
+  });
+  if (!res.ok) {
+    const err = (await res.json().catch(() => ({}))) as { detail?: string };
+    throw new Error(err.detail ?? "Gagal menginisialisasi bucket Supabase.");
+  }
+  return (await res.json()) as {
+    configured: boolean;
+    bucket: string;
+    status: string;
+    message?: string;
+  };
+}
+
+export async function backendFetchDevices(
+  session: BackendAuthSession,
+  onlineOnly = false
+): Promise<{
+  maxDevices: number;
+  connectedCount: number;
+  onlineCount: number;
+  devices: BackendDeviceInfo[];
+}> {
+  const res = await fetch(
+    `${session.baseUrl}/api/auth/devices?online_only=${onlineOnly ? "true" : "false"}`,
+    {
+      method: "GET",
+      headers: { Authorization: `Bearer ${session.token}` },
+    }
+  );
+  if (!res.ok) {
+    throw new Error("Sesi tidak valid.");
+  }
+  const data = (await res.json()) as {
+    max_devices: number;
+    connected_count: number;
+    online_count: number;
+    devices: BackendDeviceInfo[];
+  };
+  return {
+    maxDevices: data.max_devices,
+    connectedCount: data.connected_count,
+    onlineCount: data.online_count,
+    devices: data.devices,
+  };
+}
+
+export async function backendHeartbeat(session: BackendAuthSession): Promise<{
+  maxDevices: number;
+  connectedCount: number;
+  onlineCount: number;
+  devices: BackendDeviceInfo[];
+}> {
+  const res = await fetch(`${session.baseUrl}/api/auth/heartbeat`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${session.token}` },
+  });
+  if (!res.ok) {
+    throw new Error("Sesi tidak valid.");
+  }
+  const data = (await res.json()) as {
+    max_devices: number;
+    connected_count: number;
+    online_count: number;
+    devices: BackendDeviceInfo[];
+  };
+  return {
+    maxDevices: data.max_devices,
+    connectedCount: data.connected_count,
+    onlineCount: data.online_count,
+    devices: data.devices,
+  };
+}
+
+export async function backendLogout(session: BackendAuthSession): Promise<void> {
+  try {
+    await fetch(`${session.baseUrl}/api/auth/logout`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${session.token}` },
+    });
+  } finally {
+    saveBackendSession(null);
+  }
+}
+
+interface BackendScrapeItem {
+  username: string;
+  kol_canonical_name: string;
+  platform: string;
+  deliverable_type: string;
+  link_post: string;
+  followers: number | null;
+  actual_views: number | null;
+  likes: number | null;
+  comments: number | null;
+  shares: number | null;
+  saves: number | null;
+  post_date: string | null;
+  metrics_status: MetricsStatus;
+  metric_source: string;
+  remarks: string;
+  last_updated_utc: string;
+}
+
+export async function backendScrapeUrls(
+  session: BackendAuthSession,
+  campaignName: string,
+  urls: string[],
+  options?: { apifyToken?: string; igAccessToken?: string }
+): Promise<{
+  items: RawDeliverableInput[];
+  duplicatesSkipped: number;
+}> {
+  // Ensure campaign folder exists on backend
+  const createRes = await fetch(`${session.baseUrl}/api/campaigns`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${session.token}`,
+    },
+    body: JSON.stringify({ name: campaignName, brand_name: campaignName }),
+  });
+
+  if (!createRes.ok) {
+    const err = (await createRes.json().catch(() => ({}))) as { detail?: string };
+    throw new Error(err.detail ?? "Gagal membuat folder campaign di backend.");
+  }
+
+  const campaign = (await createRes.json()) as { id: string };
+  const scrapeRes = await fetch(`${session.baseUrl}/api/campaigns/${campaign.id}/scrape`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${session.token}`,
+    },
+    body: JSON.stringify({
+      urls,
+      apify_token: options?.apifyToken?.trim() || null,
+      ig_access_token: options?.igAccessToken?.trim() || null,
+      save_to_campaign: true,
+    }),
+  });
+
+  if (!scrapeRes.ok) {
+    const err = (await scrapeRes.json().catch(() => ({}))) as { detail?: string };
+    throw new Error(err.detail ?? "Gagal menjalankan batch scraping.");
+  }
+
+  const payload = (await scrapeRes.json()) as {
+    duplicates_skipped: number;
+    results: BackendScrapeItem[];
+  };
+
+  const items: RawDeliverableInput[] = payload.results.map((r) => ({
+    kolCanonicalName: r.kol_canonical_name,
+    username: r.username,
+    platform: resolvePlatform(r.platform, r.link_post),
+    deliverableType: r.deliverable_type,
+    followers: r.followers,
+    actualViews: r.actual_views,
+    likes: r.likes,
+    comments: r.comments,
+    shares: r.shares,
+    saves: r.saves,
+    postDate: r.post_date,
+    linkPost: r.link_post,
+    metricsStatus: r.metrics_status,
+    metricSource: r.metric_source,
+    remarks: r.remarks,
+    lastUpdatedUtc: r.last_updated_utc,
+  }));
+
+  return {
+    items,
+    duplicatesSkipped: payload.duplicates_skipped,
+  };
+}

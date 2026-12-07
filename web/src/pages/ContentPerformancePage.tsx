@@ -1,4 +1,4 @@
-import { ArrowUpDown, ExternalLink, TrendingDown, TrendingUp } from "lucide-react";
+import { ArrowUpDown, Edit3, ExternalLink, TrendingDown, TrendingUp, X } from "lucide-react";
 import { useMemo, useState } from "react";
 import {
   formatCompactNumber,
@@ -6,12 +6,13 @@ import {
   formatNumber,
   formatPercent,
 } from "../core/formatters";
-import type { ContentDeliverableRow } from "../core/types";
+import type { ContentDeliverableRow, RawDeliverableInput } from "../core/types";
 
 interface ContentPerformancePageProps {
   rows: ContentDeliverableRow[];
   bestContent: ContentDeliverableRow | null;
   lowestContent: ContentDeliverableRow | null;
+  onUpdateDeliverable?: (id: string, patch: Partial<RawDeliverableInput>) => void;
 }
 
 type ContentSortKey = "actualViews" | "engagement" | "erByViewsPct" | "likes" | "cpvActualIdr";
@@ -20,10 +21,12 @@ export function ContentPerformancePage({
   rows,
   bestContent,
   lowestContent,
+  onUpdateDeliverable,
 }: ContentPerformancePageProps) {
   const [sortBy, setSortBy] = useState<ContentSortKey>("actualViews");
   const [sortDir, setSortDir] = useState<"desc" | "asc">("desc");
   const [page, setPage] = useState(1);
+  const [editingRow, setEditingRow] = useState<ContentDeliverableRow | null>(null);
   const pageSize = 25;
 
   const sortedRows = useMemo(() => {
@@ -175,10 +178,20 @@ export function ContentPerformancePage({
               </div>
               <div className="flex flex-wrap gap-3 text-[11px] text-slate-500 tabular-nums">
                 <span>Likes: {d.likes === null ? "Hidden" : formatNumber(d.likes)}</span>
-                <span>Comments: {formatNumber(d.comments)}</span>
-                <span>Shares: {formatNumber(d.shares)}</span>
-                <span>Saves: {d.saves === null ? "—" : formatNumber(d.saves)}</span>
+                <span>Comments: {d.comments === null ? "—" : formatNumber(d.comments)}</span>
+                <span>Shares: {d.shares === null ? "Hidden" : formatNumber(d.shares)}</span>
+                <span>Saves: {d.saves === null ? "Hidden" : formatNumber(d.saves)}</span>
               </div>
+              {onUpdateDeliverable && (
+                <button
+                  type="button"
+                  onClick={() => setEditingRow(d)}
+                  className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-slate-200 px-2.5 text-[11px] font-medium text-slate-700 hover:bg-slate-50"
+                >
+                  <Edit3 className="h-3 w-3" />
+                  Verifikasi / Edit Metrik
+                </button>
+              )}
             </article>
           ))}
         </div>
@@ -200,14 +213,24 @@ export function ContentPerformancePage({
                 <th className="px-3 py-2.5 font-semibold text-right">Engagement</th>
                 <th className="px-3 py-2.5 font-semibold text-right">ER%</th>
                 <th className="px-3 py-2.5 font-semibold text-right">CPV</th>
-                <th className="px-4 py-2.5 font-semibold text-right">Link</th>
+                <th className="px-4 py-2.5 font-semibold text-right">Aksi</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 tabular-nums">
               {visibleRows.map((d) => (
                 <tr key={d.id} className="hover:bg-slate-50">
                   <td className="px-4 py-2.5">
-                    <p className="font-semibold text-slate-900">@{d.username}</p>
+                    <div className="flex items-center gap-1.5">
+                      <p className="font-semibold text-slate-900">@{d.username}</p>
+                      {(d.metricsStatus === "hidden_metrics" || d.metricsStatus === "partial") && (
+                        <span
+                          title={d.remarks || "Sebagian metrik disembunyikan oleh platform"}
+                          className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800"
+                        >
+                          Hidden IG
+                        </span>
+                      )}
+                    </div>
                     <p className="text-[11px] text-slate-400">{d.kolCanonicalName}</p>
                   </td>
                   <td className="px-3 py-2.5">{d.platform}</td>
@@ -223,10 +246,14 @@ export function ContentPerformancePage({
                   <td className="px-3 py-2.5 text-right">
                     {d.likes === null ? "Hidden" : formatNumber(d.likes)}
                   </td>
-                  <td className="px-3 py-2.5 text-right">{formatNumber(d.comments)}</td>
-                  <td className="px-3 py-2.5 text-right">{formatNumber(d.shares)}</td>
                   <td className="px-3 py-2.5 text-right">
-                    {d.saves === null ? "—" : formatNumber(d.saves)}
+                    {d.comments === null ? "—" : formatNumber(d.comments)}
+                  </td>
+                  <td className="px-3 py-2.5 text-right">
+                    {d.shares === null ? "Hidden" : formatNumber(d.shares)}
+                  </td>
+                  <td className="px-3 py-2.5 text-right">
+                    {d.saves === null ? "Hidden" : formatNumber(d.saves)}
                   </td>
                   <td className="px-3 py-2.5 text-right font-semibold text-slate-900">
                     {formatNumber(d.engagement)}
@@ -234,18 +261,31 @@ export function ContentPerformancePage({
                   <td className="px-3 py-2.5 text-right">{formatPercent(d.erByViewsPct)}</td>
                   <td className="px-3 py-2.5 text-right">{formatCurrencyIdr(d.cpvActualIdr)}</td>
                   <td className="px-4 py-2.5 text-right">
-                    {d.linkPost ? (
-                      <a
-                        href={d.linkPost}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="inline-flex items-center gap-1 font-medium text-sky-700 hover:underline"
-                      >
-                        Buka <ExternalLink className="h-3 w-3" />
-                      </a>
-                    ) : (
-                      "—"
-                    )}
+                    <div className="inline-flex items-center gap-2">
+                      {onUpdateDeliverable && (
+                        <button
+                          type="button"
+                          onClick={() => setEditingRow(d)}
+                          title="Lengkapi metrik hidden secara manual"
+                          className="inline-flex items-center gap-1 rounded border border-slate-200 px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-100"
+                        >
+                          <Edit3 className="h-3 w-3" />
+                          Edit
+                        </button>
+                      )}
+                      {d.linkPost ? (
+                        <a
+                          href={d.linkPost}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="inline-flex items-center gap-1 font-medium text-sky-700 hover:underline"
+                        >
+                          Buka <ExternalLink className="h-3 w-3" />
+                        </a>
+                      ) : (
+                        "—"
+                      )}
+                    </div>
                   </td>
                 </tr>
               ))}
@@ -285,6 +325,111 @@ export function ContentPerformancePage({
           </div>
         )}
       </section>
+
+      {/* Manual Metric Override Modal (for Hidden Instagram Insights) */}
+      {editingRow && onUpdateDeliverable && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4 backdrop-blur-[1px]"
+          role="dialog"
+          aria-modal="true"
+          onClick={() => setEditingRow(null)}
+        >
+          <form
+            className="w-full max-w-md rounded-2xl bg-white p-5 shadow-xl"
+            onClick={(e) => e.stopPropagation()}
+            onSubmit={(e) => {
+              e.preventDefault();
+              const fd = new FormData(e.currentTarget);
+              const parseOpt = (k: string): number | null => {
+                const raw = String(fd.get(k) ?? "").trim();
+                if (!raw) return null;
+                const n = Number(raw);
+                return Number.isFinite(n) && n >= 0 ? n : null;
+              };
+              onUpdateDeliverable(editingRow.id, {
+                followers: parseOpt("followers"),
+                actualViews: parseOpt("actualViews"),
+                likes: parseOpt("likes"),
+                comments: parseOpt("comments"),
+                shares: parseOpt("shares"),
+                saves: parseOpt("saves"),
+                metricsStatus: "verified_manual",
+                metricSource: "Verified Creator Insight (Manual)",
+                remarks: String(fd.get("remarks") ?? "").trim(),
+              });
+              setEditingRow(null);
+            }}
+          >
+            <div className="flex items-start justify-between border-b border-slate-200 pb-3">
+              <div>
+                <h3 className="text-sm font-bold text-slate-900">
+                  Verifikasi Metrik — @{editingRow.username}
+                </h3>
+                <p className="text-xs text-slate-500">
+                  Isi nilai real dari insight kreator (kosongkan jika tidak tersedia)
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEditingRow(null)}
+                className="flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 text-slate-600"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="mt-4 grid grid-cols-2 gap-3 text-xs">
+              {(
+                [
+                  ["followers", "Followers", editingRow.followers],
+                  ["actualViews", "Actual Views", editingRow.actualViews],
+                  ["likes", "Likes", editingRow.likes],
+                  ["comments", "Comments", editingRow.comments],
+                  ["shares", "Shares", editingRow.shares],
+                  ["saves", "Saves", editingRow.saves],
+                ] as Array<[string, string, number | null]>
+              ).map(([name, label, val]) => (
+                <label key={name}>
+                  <span className="font-medium text-slate-700">{label}</span>
+                  <input
+                    name={name}
+                    type="number"
+                    min={0}
+                    defaultValue={val ?? ""}
+                    placeholder="Kosong / Hidden"
+                    className="mt-1 min-h-[40px] w-full rounded-lg border border-slate-200 px-2.5 text-sm text-slate-900 tabular-nums"
+                  />
+                </label>
+              ))}
+              <label className="col-span-2">
+                <span className="font-medium text-slate-700">Catatan / Sumber</span>
+                <input
+                  name="remarks"
+                  defaultValue={editingRow.remarks}
+                  placeholder="Mis. Screenshot insight kreator"
+                  className="mt-1 min-h-[40px] w-full rounded-lg border border-slate-200 px-2.5 text-xs text-slate-900"
+                />
+              </label>
+            </div>
+
+            <div className="mt-5 flex justify-end gap-2 border-t border-slate-200 pt-3">
+              <button
+                type="button"
+                onClick={() => setEditingRow(null)}
+                className="min-h-[40px] rounded-lg border border-slate-200 px-4 text-xs font-medium text-slate-700"
+              >
+                Batal
+              </button>
+              <button
+                type="submit"
+                className="min-h-[40px] rounded-lg bg-slate-900 px-4 text-xs font-semibold text-white"
+              >
+                Simpan Nilai Real
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
     </div>
   );
 }

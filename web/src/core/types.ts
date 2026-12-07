@@ -2,6 +2,13 @@ export type SocialPlatform = "TikTok" | "Instagram" | "YouTube" | "Other";
 
 export type KolTier = "NANO" | "MICRO" | "MID" | "MACRO" | "MEGA";
 
+export type MetricsStatus =
+  | "complete"
+  | "partial"
+  | "hidden_metrics"
+  | "unavailable"
+  | "verified_manual";
+
 export interface CampaignConfig {
   id: string;
   projectCode: string;
@@ -26,7 +33,7 @@ export interface RawDeliverableInput {
   username: string;
   platform: SocialPlatform;
   deliverableType?: string;
-  followers: number;
+  followers: number | null;
   tier?: string;
   persona?: string;
   tribes?: string;
@@ -36,15 +43,19 @@ export interface RawDeliverableInput {
   rateIdr?: number;
   traackrViews?: number;
   avgViews?: number;
-  actualViews: number;
+  actualViews: number | null;
   boostedViews?: number;
   clicks?: number;
   impressions?: number;
   reach?: number;
   likes: number | null;
-  comments: number;
-  shares: number;
+  comments: number | null;
+  shares: number | null;
   saves: number | null;
+  metricsStatus?: MetricsStatus;
+  metricSource?: string;
+  remarks?: string;
+  lastUpdatedUtc?: string | null;
   kpiViewsTarget?: number;
   contentAngle?: string;
   pillar?: string;
@@ -71,7 +82,7 @@ export interface ContentDeliverableRow {
   username: string;
   platform: SocialPlatform;
   deliverableType: string;
-  followers: number;
+  followers: number | null;
   tier: KolTier;
   persona: string;
   tribes: string;
@@ -82,17 +93,21 @@ export interface ContentDeliverableRow {
   rateIdr: number;
   traackrViews: number;
   avgViews: number;
-  actualViews: number;
+  actualViews: number | null;
   boostedViews: number;
-  organicViews: number;
+  organicViews: number | null;
   clicks: number;
   impressions: number;
   reach: number;
   likes: number | null;
-  comments: number;
-  shares: number;
+  comments: number | null;
+  shares: number | null;
   saves: number | null;
-  engagement: number;
+  engagement: number | null;
+  metricsStatus: MetricsStatus;
+  metricSource: string;
+  remarks: string;
+  lastUpdatedUtc: string | null;
   kpiViewsTarget: number;
   achievementPct: number | null;
   erByFollowersPct: number | null;
@@ -210,6 +225,7 @@ export interface CampaignOverviewMetrics {
   totalShares: number;
   totalSaves: number;
   totalEngagement: number;
+  hiddenMetricsCount: number;
   totalCostIdr: number;
   avgViewsPerContent: number;
   avgEngagementPerContent: number;

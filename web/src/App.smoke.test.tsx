@@ -74,13 +74,16 @@ describe("UI SSR / Render Smoke Audit (Zero Runtime Exceptions)", () => {
     const importHtml = renderToString(
       <ImportDataPage
         currentDataset={ds}
+        activeFolderName="Campaign 1"
         onApplyDataset={() => {}}
+        onScrapedItems={() => ({ addedCount: 0, dedupSkipped: 0 })}
         onLoadDemo={() => {}}
         onClearData={() => {}}
         onDoneNavigate={() => {}}
       />
     );
     expect(importHtml).toContain("Upload Data Hasil Posting KOL");
+    expect(importHtml).toContain("Python Auto-Scraper");
 
     const exportHtml = renderToString(
       <ReportExportPage dataset={ds} overview={overview} onUpdateConfig={() => {}} />

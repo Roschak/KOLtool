@@ -1,8 +1,9 @@
 import * as XLSX from "xlsx";
 import {
+  aggregateKolSummaries,
   computeCampaignOverview,
   computeDeliverableRow,
-  aggregateKolSummaries,
+  deduplicateDeliverables,
   normalizePostUrl,
   resolvePlatform,
 } from "./kpiEngine";
@@ -10,6 +11,7 @@ import type {
   CampaignConfig,
   CampaignDataset,
   ContentDeliverableRow,
+  MetricsStatus,
   PhasePacingRow,
   RawDeliverableInput,
 } from "./types";
@@ -36,6 +38,10 @@ export interface ColumnMapping {
   shares: string;
   saves: string;
   kpiViewsTarget: string;
+  remarks: string;
+  lastUpdatedUtc: string;
+  metricsStatus: string;
+  metricSource: string;
 }
 
 export type MappingField = keyof ColumnMapping;
@@ -48,7 +54,7 @@ export interface SheetPreview {
 }
 
 export interface WorkbookParseResult {
-  mode: "ldb-workbook" | "generic-tabular";
+  mode: "ldb-workbook" | "auto-mapped" | "generic-tabular";
   dataset: CampaignDataset | null;
   sheetNames: string[];
   previews: SheetPreview[];
@@ -143,6 +149,10 @@ const HEADER_ALIASES: Record<MappingField, string[]> = {
   shares: ["share", "shares"],
   saves: ["save", "saves", "bookmarks"],
   kpiViewsTarget: ["kpi views", "target views", "kpi. views"],
+  remarks: ["remarks", "note", "notes", "catatan"],
+  lastUpdatedUtc: ["last updated", "updated at", "scraped at"],
+  metricsStatus: ["status", "scrape status", "metrics status"],
+  metricSource: ["metric source", "source", "sumber"],
 };
 
 export function autoDetectColumnMapping(headers: string[]): ColumnMapping {
@@ -151,13 +161,16 @@ export function autoDetectColumnMapping(headers: string[]): ColumnMapping {
     norm: h.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim(),
   }));
 
-  const findBest = (aliases: string[]): string => {
+  const findBest = (aliases: string[], excludeWords: string[] = []): string => {
+    const allowed = normalizedHeaders.filter(
+      (h) => !excludeWords.some((ex) => h.norm.includes(ex))
+    );
     for (const alias of aliases) {
-      const exact = normalizedHeaders.find((h) => h.norm === alias);
+      const exact = allowed.find((h) => h.norm === alias);
       if (exact) return exact.raw;
     }
     for (const alias of aliases) {
-      const partial = normalizedHeaders.find((h) => h.norm.includes(alias));
+      const partial = allowed.find((h) => h.norm.includes(alias));
       if (partial) return partial.raw;
     }
     return "";
@@ -172,7 +185,7 @@ export function autoDetectColumnMapping(headers: string[]): ColumnMapping {
     tier: findBest(HEADER_ALIASES.tier),
     persona: findBest(HEADER_ALIASES.persona),
     phase: findBest(HEADER_ALIASES.phase),
-    postDate: findBest(HEADER_ALIASES.postDate),
+    postDate: findBest(HEADER_ALIASES.postDate, ["updated", "last"]),
     linkPost: findBest(HEADER_ALIASES.linkPost),
     rateIdr: findBest(HEADER_ALIASES.rateIdr),
     actualViews: findBest(HEADER_ALIASES.actualViews),
@@ -185,7 +198,18 @@ export function autoDetectColumnMapping(headers: string[]): ColumnMapping {
     shares: findBest(HEADER_ALIASES.shares),
     saves: findBest(HEADER_ALIASES.saves),
     kpiViewsTarget: findBest(HEADER_ALIASES.kpiViewsTarget),
+    remarks: findBest(HEADER_ALIASES.remarks),
+    lastUpdatedUtc: findBest(HEADER_ALIASES.lastUpdatedUtc),
+    metricsStatus: findBest(HEADER_ALIASES.metricsStatus),
+    metricSource: findBest(HEADER_ALIASES.metricSource),
   };
+}
+
+export function canAutoApplyMapping(mapping: ColumnMapping): boolean {
+  const hasActor = Boolean(mapping.username || mapping.kolCanonicalName);
+  const hasMetric = Boolean(mapping.actualViews);
+  const hasSourceHint = Boolean(mapping.platform || mapping.linkPost);
+  return hasActor && hasMetric && hasSourceHint;
 }
 
 function sheetToPreview(sheet: XLSX.WorkSheet, sheetName: string): SheetPreview {
@@ -439,10 +463,8 @@ function parseLdbReportSheet(
   };
 
   const { byUrl, byUsername } = extractMonitoringLookup(wb);
-  const deliverables: ContentDeliverableRow[] = [];
-  const seenUrls = new Set<string>();
+  const rawDeliverables: ContentDeliverableRow[] = [];
   let skippedEmptyRows = 0;
-  let duplicateLinksCount = 0;
   let zeroViewsCount = 0;
   let totalBudgetFromRows = 0;
   let brandName = "Campaign";
@@ -472,30 +494,26 @@ function parseLdbReportSheet(
     if (!traackrLink && idx.traackrLink >= 0) traackrLink = cleanStr(row[idx.traackrLink]);
 
     const normUrl = normalizePostUrl(linkPost);
-    if (normUrl) {
-      if (seenUrls.has(normUrl)) duplicateLinksCount++;
-      seenUrls.add(normUrl);
-    }
-
     const mon =
       (normUrl ? byUrl.get(normUrl) : undefined) ??
       byUsername.get(username.replace(/^@/, "").toLowerCase());
 
     const rateIdr = parseFlexibleNumber(row[idx.rate]) ?? 0;
-    totalBudgetFromRows += rateIdr;
-    const actualViews = parseFlexibleNumber(row[idx.actualViews]) ?? 0;
+    const actualViews = parseFlexibleNumber(row[idx.actualViews]);
     if (actualViews === 0) zeroViewsCount++;
 
-    const rawLikes = idx.likes >= 0 ? parseFlexibleNumber(row[idx.likes]) : 0;
-    const rawSaves = idx.save >= 0 ? parseFlexibleNumber(row[idx.save]) : 0;
+    const rawLikes = idx.likes >= 0 ? parseFlexibleNumber(row[idx.likes]) : null;
+    const rawComments = idx.comment >= 0 ? parseFlexibleNumber(row[idx.comment]) : null;
+    const rawShares = idx.share >= 0 ? parseFlexibleNumber(row[idx.share]) : null;
+    const rawSaves = idx.save >= 0 ? parseFlexibleNumber(row[idx.save]) : null;
 
     const input: RawDeliverableInput = {
-      rowSeq: deliverables.length + 1,
+      rowSeq: rawDeliverables.length + 1,
       kolCanonicalName: mon?.canonicalName ?? username,
       username,
       platform: resolvePlatform(cleanStr(row[idx.platform]), linkPost),
       deliverableType: cleanStr(row[idx.deliverable]),
-      followers: parseFlexibleNumber(row[idx.followers]) ?? 0,
+      followers: parseFlexibleNumber(row[idx.followers]),
       tier: cleanStr(row[idx.tier]),
       persona: cleanStr(row[idx.persona]),
       tribes: idx.tribes >= 0 ? cleanStr(row[idx.tribes]) : "",
@@ -509,8 +527,8 @@ function parseLdbReportSheet(
       boostedViews: idx.boostedViews >= 0 ? (parseFlexibleNumber(row[idx.boostedViews]) ?? 0) : 0,
       clicks: idx.clicks >= 0 ? (parseFlexibleNumber(row[idx.clicks]) ?? 0) : 0,
       likes: rawLikes,
-      comments: idx.comment >= 0 ? (parseFlexibleNumber(row[idx.comment]) ?? 0) : 0,
-      shares: idx.share >= 0 ? (parseFlexibleNumber(row[idx.share]) ?? 0) : 0,
+      comments: rawComments,
+      shares: rawShares,
       saves: rawSaves,
       contentAngle: idx.contentAngle >= 0 ? cleanStr(row[idx.contentAngle]) : "",
       pillar: idx.pillar >= 0 ? cleanStr(row[idx.pillar]) : "",
@@ -531,8 +549,13 @@ function parseLdbReportSheet(
       productionStatus: mon?.productionStatus ?? "Posted",
     };
 
-    deliverables.push(computeDeliverableRow(input, deliverables.length));
+    rawDeliverables.push(computeDeliverableRow(input, rawDeliverables.length));
   }
+
+  const deduped = deduplicateDeliverables(rawDeliverables);
+  const deliverables = deduped.rows;
+  const duplicateLinksCount = deduped.duplicatesRemoved;
+  totalBudgetFromRows = deliverables.reduce((s, d) => s + d.rateIdr, 0);
 
   // Extract Mandatory sheet metadata if present
   let targetKolCount = new Set(deliverables.map((d) => d.kolCanonicalName.toLowerCase())).size;
@@ -556,15 +579,15 @@ function parseLdbReportSheet(
     }
   }
 
-  const totalViews = deliverables.reduce((s, d) => s + d.actualViews, 0);
-  const totalEng = deliverables.reduce((s, d) => s + d.engagement, 0);
+  const totalViews = deliverables.reduce((s, d) => s + (d.actualViews ?? 0), 0);
+  const totalEng = deliverables.reduce((s, d) => s + (d.engagement ?? 0), 0);
 
   const config: CampaignConfig = {
     id: `camp-${Date.now()}`,
     projectCode: fileName.replace(/\.(xlsx|xls|csv)$/i, ""),
     brandName,
     subCategory: subCategory || "Campaign",
-    gridMonth: gridMonth || "Current",
+    gridMonth: gridMonth || new Date().toLocaleDateString("en-US", { month: "short", year: "numeric" }),
     budgetIdr,
     targetKolCount,
     targetDeliverablesCount: deliverables.length || targetKolCount * 2,
@@ -578,7 +601,7 @@ function parseLdbReportSheet(
 
   const warnings: string[] = [];
   if (duplicateLinksCount > 0) {
-    warnings.push(`${duplicateLinksCount} link konten duplikat terdeteksi setelah normalisasi URL.`);
+    warnings.push(`${duplicateLinksCount} link konten duplikat otomatis digabung agar tidak terhitung ganda.`);
   }
   if (zeroViewsCount > 0) {
     warnings.push(`${zeroViewsCount} konten memiliki 0 views.`);
@@ -660,6 +683,22 @@ export function parseSpreadsheetBuffer(buffer: ArrayBuffer, fileName: string): W
     .map((name) => sheetToPreview(wb.Sheets[name]!, name))
     .filter((p) => p.headers.length > 0 && p.rows.length > 0);
 
+  const primaryPreview = previews[0];
+  if (primaryPreview && canAutoApplyMapping(primaryPreview.suggestedMapping)) {
+    const { dataset, diagnostics } = buildDatasetFromMapping(
+      primaryPreview,
+      primaryPreview.suggestedMapping,
+      fileName
+    );
+    return {
+      mode: "auto-mapped",
+      dataset,
+      sheetNames,
+      previews,
+      diagnostics,
+    };
+  }
+
   return {
     mode: "generic-tabular",
     dataset: null,
@@ -678,6 +717,27 @@ export function parseSpreadsheetBuffer(buffer: ArrayBuffer, fileName: string): W
   };
 }
 
+function fallbackUsernameFromUrl(url: string): string {
+  const clean = url.trim().replace(/\/+$/, "");
+  if (!clean) return "";
+  const atMatch = clean.match(/@([^/?#]+)/);
+  if (atMatch?.[1]) return atMatch[1];
+  const parts = clean.split("/").filter(Boolean);
+  const last = parts[parts.length - 1] ?? "";
+  return last ? `post_${last.split("?")[0]}` : "unknown_post";
+}
+
+function parseMetricsStatus(raw: unknown): MetricsStatus | undefined {
+  const s = cleanStr(raw).toLowerCase();
+  if (!s) return undefined;
+  if (s === "complete") return "complete";
+  if (s === "unavailable" || s === "failed" || s === "deleted") return "unavailable";
+  if (s === "hidden_metrics" || s === "hidden") return "hidden_metrics";
+  if (s === "partial") return "partial";
+  if (s === "verified_manual") return "verified_manual";
+  return undefined;
+}
+
 /**
  * Converts a generic mapped sheet preview into a full CampaignDataset.
  */
@@ -687,10 +747,8 @@ export function buildDatasetFromMapping(
   fileName: string,
   meta?: Partial<CampaignConfig>
 ): { dataset: CampaignDataset; diagnostics: WorkbookParseResult["diagnostics"] } {
-  const deliverables: ContentDeliverableRow[] = [];
-  const seenUrls = new Set<string>();
+  const rawDeliverables: ContentDeliverableRow[] = [];
   let skippedEmptyRows = 0;
-  let duplicateLinksCount = 0;
   let zeroViewsCount = 0;
 
   preview.rows.forEach((row) => {
@@ -699,29 +757,24 @@ export function buildDatasetFromMapping(
       return col ? row[col] : undefined;
     };
 
-    const username = cleanStr(getVal("username")) || cleanStr(getVal("kolCanonicalName"));
+    const rawUser = cleanStr(getVal("username")) || cleanStr(getVal("kolCanonicalName"));
     const linkPost = cleanStr(getVal("linkPost"));
-    if (!username && !linkPost) {
+    if (!rawUser && !linkPost) {
       skippedEmptyRows++;
       return;
     }
+    const username = rawUser || fallbackUsernameFromUrl(linkPost);
 
-    const normUrl = normalizePostUrl(linkPost);
-    if (normUrl) {
-      if (seenUrls.has(normUrl)) duplicateLinksCount++;
-      seenUrls.add(normUrl);
-    }
-
-    const actualViews = parseFlexibleNumber(getVal("actualViews")) ?? 0;
+    const actualViews = parseFlexibleNumber(getVal("actualViews"));
     if (actualViews === 0) zeroViewsCount++;
 
     const input: RawDeliverableInput = {
-      rowSeq: deliverables.length + 1,
+      rowSeq: rawDeliverables.length + 1,
       kolCanonicalName: cleanStr(getVal("kolCanonicalName")) || username,
       username,
       platform: resolvePlatform(cleanStr(getVal("platform")), linkPost),
       deliverableType: cleanStr(getVal("deliverableType")),
-      followers: parseFlexibleNumber(getVal("followers")) ?? 0,
+      followers: parseFlexibleNumber(getVal("followers")),
       tier: cleanStr(getVal("tier")),
       persona: cleanStr(getVal("persona")),
       phase: cleanStr(getVal("phase")),
@@ -734,19 +787,27 @@ export function buildDatasetFromMapping(
       impressions: parseFlexibleNumber(getVal("impressions")) ?? 0,
       reach: parseFlexibleNumber(getVal("reach")) ?? 0,
       likes: parseFlexibleNumber(getVal("likes")),
-      comments: parseFlexibleNumber(getVal("comments")) ?? 0,
-      shares: parseFlexibleNumber(getVal("shares")) ?? 0,
+      comments: parseFlexibleNumber(getVal("comments")),
+      shares: parseFlexibleNumber(getVal("shares")),
       saves: parseFlexibleNumber(getVal("saves")),
+      metricsStatus: parseMetricsStatus(getVal("metricsStatus")),
+      metricSource: cleanStr(getVal("metricSource")),
+      remarks: cleanStr(getVal("remarks")),
+      lastUpdatedUtc: cleanStr(getVal("lastUpdatedUtc")) || null,
       kpiViewsTarget: parseFlexibleNumber(getVal("kpiViewsTarget")) ?? 0,
       productionStatus: "Posted",
     };
 
-    deliverables.push(computeDeliverableRow(input, deliverables.length));
+    rawDeliverables.push(computeDeliverableRow(input, rawDeliverables.length));
   });
 
+  const deduped = deduplicateDeliverables(rawDeliverables);
+  const deliverables = deduped.rows;
+  const duplicateLinksCount = deduped.duplicatesRemoved;
+
   const kolCount = new Set(deliverables.map((d) => d.kolCanonicalName.toLowerCase())).size;
-  const totalViews = deliverables.reduce((s, d) => s + d.actualViews, 0);
-  const totalEng = deliverables.reduce((s, d) => s + d.engagement, 0);
+  const totalViews = deliverables.reduce((s, d) => s + (d.actualViews ?? 0), 0);
+  const totalEng = deliverables.reduce((s, d) => s + (d.engagement ?? 0), 0);
   const totalCost = deliverables.reduce((s, d) => s + d.rateIdr, 0);
 
   const config: CampaignConfig = {
@@ -890,7 +951,7 @@ export function exportFinalReportXlsxBlob(dataset: CampaignDataset): Blob {
     d.postDate ?? "",
     d.phase,
     d.username,
-    d.followers,
+    d.followers ?? "",
     d.tier,
     d.persona,
     d.tribes,
@@ -900,15 +961,15 @@ export function exportFinalReportXlsxBlob(dataset: CampaignDataset): Blob {
     d.rateIdr,
     d.traackrViews,
     d.avgViews,
-    d.actualViews,
+    d.actualViews ?? "",
     d.boostedViews,
-    d.organicViews,
+    d.organicViews ?? "",
     d.clicks,
     d.likes ?? "",
-    d.comments,
-    d.shares,
+    d.comments ?? "",
+    d.shares ?? "",
     d.saves ?? "",
-    d.engagement,
+    d.engagement ?? "",
     d.achievementPct ?? "",
     d.erByViewsPct ?? "",
     d.cpvTargetIdr ?? "",
@@ -965,15 +1026,15 @@ export function exportDeliverablesCsvBlob(dataset: CampaignDataset): Blob {
         d.persona,
         d.phase,
         d.postDate ?? "",
-        d.followers,
-        d.actualViews,
+        d.followers ?? "",
+        d.actualViews ?? "",
         d.boostedViews,
-        d.organicViews,
+        d.organicViews ?? "",
         d.likes ?? "",
-        d.comments,
-        d.shares,
+        d.comments ?? "",
+        d.shares ?? "",
         d.saves ?? "",
-        d.engagement,
+        d.engagement ?? "",
         d.erByViewsPct ?? "",
         d.rateIdr,
         d.cpvActualIdr ?? "",

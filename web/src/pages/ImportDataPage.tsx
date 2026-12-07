@@ -15,11 +15,17 @@ import {
   type SheetPreview,
   type WorkbookParseResult,
 } from "../core/excelIO";
-import type { CampaignDataset } from "../core/types";
+import type { CampaignDataset, RawDeliverableInput } from "../core/types";
+import { BackendSyncPanel } from "../components/BackendSyncPanel";
 
 interface ImportDataPageProps {
   currentDataset: CampaignDataset;
+  activeFolderName: string;
   onApplyDataset: (dataset: CampaignDataset) => void;
+  onScrapedItems: (
+    items: RawDeliverableInput[],
+    sourceLabel: string
+  ) => { addedCount: number; dedupSkipped: number };
   onLoadDemo: () => void;
   onClearData: () => void;
   onDoneNavigate: () => void;
@@ -48,7 +54,9 @@ const MAPPING_FIELDS: Array<{ field: MappingField; label: string; required?: boo
 
 export function ImportDataPage({
   currentDataset,
+  activeFolderName,
   onApplyDataset,
+  onScrapedItems,
   onLoadDemo,
   onClearData,
   onDoneNavigate,
@@ -61,6 +69,7 @@ export function ImportDataPage({
   const [fileName, setFileName] = useState<string>("");
   const [selectedSheetIdx, setSelectedSheetIdx] = useState(0);
   const [mapping, setMapping] = useState<ColumnMapping | null>(null);
+  const [showManualMapper, setShowManualMapper] = useState(false);
   const [successInfo, setSuccessInfo] = useState<string | null>(null);
 
   const handleFile = async (file: File) => {
@@ -80,15 +89,18 @@ export function ImportDataPage({
       setParseResult(result);
       setSelectedSheetIdx(0);
 
-      if (result.mode === "ldb-workbook" && result.dataset) {
+      if ((result.mode === "ldb-workbook" || result.mode === "auto-mapped") && result.dataset) {
         onApplyDataset(result.dataset);
         setSuccessInfo(
-          `Berhasil mengimpor ${result.dataset.deliverables.length} konten dari ${file.name} (Format Multi-Sheet Campaign).`
+          `Berhasil mengimpor ${result.dataset.deliverables.length} konten secara otomatis dari ${file.name}.`
         );
-        setMapping(null);
+        setMapping(result.previews[0]?.suggestedMapping ?? null);
+        setShowManualMapper(false);
       } else if (result.previews.length > 0) {
         setMapping(result.previews[0]!.suggestedMapping);
+        setShowManualMapper(true);
       } else {
+        setShowManualMapper(false);
         setErrorMsg(
           result.diagnostics.warnings[0] ??
             "Tidak ditemukan data tabular yang valid di file tersebut."
@@ -249,19 +261,30 @@ export function ImportDataPage({
                 ))}
               </div>
             </div>
-            <button
-              type="button"
-              onClick={onDoneNavigate}
-              className="min-h-[38px] shrink-0 rounded-lg bg-emerald-700 px-3 font-medium text-white hover:bg-emerald-800"
-            >
-              Lihat Dashboard →
-            </button>
+            <div className="flex flex-wrap gap-2">
+              {activePreview && mapping && !showManualMapper && (
+                <button
+                  type="button"
+                  onClick={() => setShowManualMapper(true)}
+                  className="min-h-[38px] shrink-0 rounded-lg border border-emerald-300 bg-white px-3 font-medium text-emerald-800 hover:bg-emerald-100"
+                >
+                  Sesuaikan Kolom
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={onDoneNavigate}
+                className="min-h-[38px] shrink-0 rounded-lg bg-emerald-700 px-3 font-medium text-white hover:bg-emerald-800"
+              >
+                Lihat Dashboard →
+              </button>
+            </div>
           </div>
         )}
       </section>
 
-      {/* Flexible Column Mapper for Generic Spreadsheets */}
-      {parseResult?.mode === "generic-tabular" && activePreview && mapping && (
+      {/* Flexible Column Mapper (Shown only when needed or requested) */}
+      {showManualMapper && parseResult && activePreview && mapping && (
         <section className="rounded-xl border border-slate-200 bg-white p-5">
           <div className="flex flex-col gap-3 border-b border-slate-200 pb-4 sm:flex-row sm:items-center sm:justify-between">
             <div>
@@ -354,6 +377,11 @@ export function ImportDataPage({
           </div>
         </div>
       </section>
+
+      <BackendSyncPanel
+        activeFolderName={activeFolderName}
+        onScrapedItems={onScrapedItems}
+      />
     </div>
   );
 }

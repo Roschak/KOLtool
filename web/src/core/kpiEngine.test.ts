@@ -6,12 +6,14 @@ import {
   computeDeliverableRow,
   computePlatformBreakdown,
   computeTierBreakdown,
+  deduplicateDeliverables,
   filterDeliverables,
   generateCampaignInsights,
   normalizePostUrl,
   resolveKolTier,
   safeDiv,
 } from "./kpiEngine";
+import { formatCompactNumber, formatNumber } from "./formatters";
 import type { CampaignConfig } from "./types";
 
 const baseConfig: CampaignConfig = {
@@ -225,5 +227,64 @@ describe("KPI Engine — Aggregation, Filtering & Insights", () => {
     expect(trend).toHaveLength(2);
     expect(trend[0]).toEqual({ date: "2026-11-05", deliverablesCount: 2, views: 700, engagement: 27 });
     expect(trend[1]).toEqual({ date: "2026-11-10", deliverablesCount: 1, views: 300, engagement: 11 });
+  });
+
+  it("never rounds large numbers and preserves hidden Instagram metrics as null", () => {
+    expect(formatNumber(32_951_658)).toBe("32.951.658");
+    expect(formatCompactNumber(914_600)).toBe("914.600");
+
+    const hiddenIg = computeDeliverableRow(
+      {
+        username: "ig_user",
+        platform: "Instagram",
+        linkPost: "https://www.instagram.com/reel/AbCd123/?igsh=xyz",
+        followers: null,
+        actualViews: 1200,
+        likes: null,
+        comments: 4,
+        shares: null,
+        saves: null,
+      },
+      0
+    );
+    expect(hiddenIg.metricsStatus).toBe("hidden_metrics");
+    expect(hiddenIg.likes).toBeNull();
+    expect(hiddenIg.shares).toBeNull();
+    expect(hiddenIg.saves).toBeNull();
+    expect(hiddenIg.engagement).toBe(4);
+
+    const dup = deduplicateDeliverables([
+      computeDeliverableRow(
+        {
+          username: "wrong_owner",
+          platform: "TikTok",
+          linkPost: "https://www.tiktok.com/@real_owner/video/123?_r=1",
+          followers: 1000,
+          actualViews: 500,
+          likes: 10,
+          comments: 1,
+          shares: 0,
+          saves: 0,
+        },
+        0
+      ),
+      computeDeliverableRow(
+        {
+          username: "real_owner",
+          platform: "TikTok",
+          linkPost: "https://tiktok.com/@real_owner/video/123",
+          followers: 1000,
+          actualViews: 500,
+          likes: 10,
+          comments: 1,
+          shares: 0,
+          saves: 0,
+        },
+        1
+      ),
+    ]);
+    expect(dup.duplicatesRemoved).toBe(1);
+    expect(dup.rows).toHaveLength(1);
+    expect(dup.rows[0]?.username).toBe("real_owner");
   });
 });
