@@ -377,27 +377,30 @@ export function useCampaignStore(accountScope?: string) {
 
   const appendScrapedDeliverables = useCallback(
     (rawItems: RawDeliverableInput[], sourceLabel = "Python Scraper") => {
-      let addedCount = 0;
-      let dedupSkipped = 0;
+      const existing = activeFolder.dataset.deliverables;
+      const incoming = rawItems.map((item, idx) =>
+        computeDeliverableRow(item, existing.length + idx)
+      );
+      const merged = deduplicateDeliverables([...existing, ...incoming]);
+      const addedCount = merged.rows.length - existing.length;
+      const updatedCount = rawItems.length - addedCount;
+      const dedupSkipped = Math.max(0, merged.duplicatesRemoved - updatedCount);
 
       commitWorkspace((prev) => ({
         ...prev,
         folders: prev.folders.map((f) => {
           if (f.id !== prev.activeFolderId) return f;
-          const existing = f.dataset.deliverables;
-          const incoming = rawItems.map((item, idx) =>
-            computeDeliverableRow(item, existing.length + idx)
+          const cur = f.dataset.deliverables;
+          const nextIncoming = rawItems.map((item, idx) =>
+            computeDeliverableRow(item, cur.length + idx)
           );
-          const merged = deduplicateDeliverables([...existing, ...incoming]);
-          dedupSkipped = merged.duplicatesRemoved;
-          addedCount = merged.rows.length - existing.length;
+          const nextMerged = deduplicateDeliverables([...cur, ...nextIncoming]);
           return {
             ...f,
             dataset: {
               ...f.dataset,
-              deliverables: merged.rows,
-              sourceFileName:
-                existing.length === 0 ? sourceLabel : f.dataset.sourceFileName,
+              deliverables: nextMerged.rows,
+              sourceFileName: cur.length === 0 ? sourceLabel : f.dataset.sourceFileName,
               importedAt: new Date().toISOString(),
             },
           };
@@ -406,7 +409,7 @@ export function useCampaignStore(accountScope?: string) {
 
       return { addedCount, dedupSkipped };
     },
-    [commitWorkspace]
+    [activeFolder.dataset.deliverables, commitWorkspace]
   );
 
   const resetToSample = useCallback(() => {

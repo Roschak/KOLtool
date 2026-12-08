@@ -85,13 +85,17 @@ export function AutoScraperPage({
         const merged = onScrapedItems(items, "Python Auto-Scraper");
         setLastResults(items);
         setLastRunAt(new Date().toLocaleTimeString("id-ID"));
+        const unavailableCount = items.filter((i) => i.metricsStatus === "unavailable").length;
         const hiddenCount = items.filter(
           (i) => i.metricsStatus === "hidden_metrics" || i.metricsStatus === "partial"
         ).length;
         setStatusMsg(
-          `Auto-Scrape selesai: ${items.length} URL diproses (${merged.addedCount} masuk/update ke folder "${activeFolderName}", ${duplicatesSkipped + merged.dedupSkipped} duplikat dicegah).` +
+          `Auto-Scrape selesai: ${items.length} URL diproses (${merged.addedCount} baris baru masuk ke folder "${activeFolderName}", ${duplicatesSkipped + merged.dedupSkipped} duplikat dicegah).` +
             (hiddenCount > 0
               ? ` ${hiddenCount} konten Instagram berstatus hidden/parsial — lengkapi di tab Content jika kreator mengirim insight.`
+              : "") +
+            (unavailableCount > 0
+              ? ` ${unavailableCount} URL tidak memiliki data publik/terkena batas platform — lihat kolom Keterangan di tabel bawah.`
               : "")
         );
       } catch (err) {
@@ -183,6 +187,11 @@ export function AutoScraperPage({
             }
             className="w-full rounded-xl border border-slate-200 bg-slate-50 p-3.5 font-mono text-xs text-slate-900 focus:border-slate-900 focus:bg-white focus:outline-none"
           />
+          <p className="text-[11px] text-slate-500">
+            Pastikan memakai <strong>link postingan/video spesifik</strong> (misalnya{" "}
+            <code>tiktok.com/@user/video/123...</code> atau <code>instagram.com/reel/ABC...</code>
+            ), bukan halaman beranda/feed seperti <code>instagram.com/reels</code>.
+          </p>
 
           <div className="flex flex-col gap-3 rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 sm:flex-row sm:items-center sm:justify-between">
             <div className="flex flex-wrap items-center gap-2 text-xs">
@@ -313,6 +322,7 @@ export function AutoScraperPage({
                   <th className="px-3 py-2 text-right">Shares</th>
                   <th className="px-3 py-2 text-right">Saves</th>
                   <th className="px-3 py-2">Status & Sumber</th>
+                  <th className="px-3 py-2">Keterangan</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
@@ -352,6 +362,9 @@ export function AutoScraperPage({
                         {item.metricsStatus}
                       </span>
                       <span className="ml-1.5 text-[11px] text-slate-500">{item.metricSource}</span>
+                    </td>
+                    <td className="max-w-xs px-3 py-2 text-[11px] text-slate-600">
+                      {item.remarks || "—"}
                     </td>
                   </tr>
                 ))}

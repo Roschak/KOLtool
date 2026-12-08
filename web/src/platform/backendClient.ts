@@ -394,22 +394,41 @@ export async function backendScrapeUrls(
   items: RawDeliverableInput[];
   duplicatesSkipped: number;
 }> {
-  // Ensure campaign folder exists on backend
-  const createRes = await fetch(`${session.baseUrl}/api/campaigns`, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${session.token}`,
-    },
-    body: JSON.stringify({ name: campaignName, brand_name: campaignName }),
+  // Reuse existing campaign folder on backend matching active folder name
+  const listRes = await fetch(`${session.baseUrl}/api/campaigns`, {
+    method: "GET",
+    headers: { Authorization: `Bearer ${session.token}` },
   });
-
-  if (!createRes.ok) {
-    const err = (await createRes.json().catch(() => ({}))) as { detail?: string };
-    throw new Error(err.detail ?? "Gagal membuat folder campaign di backend.");
+  if (listRes.status === 401) {
+    throw new BackendUnauthorizedError();
   }
 
-  const campaign = (await createRes.json()) as { id: string };
+  let campaign: { id: string } | undefined;
+  if (listRes.ok) {
+    const existingList = (await listRes.json()) as Array<{ id: string; name: string }>;
+    campaign = existingList.find(
+      (c) => c.name.trim().toLowerCase() === campaignName.trim().toLowerCase()
+    );
+  }
+
+  if (!campaign) {
+    const createRes = await fetch(`${session.baseUrl}/api/campaigns`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${session.token}`,
+      },
+      body: JSON.stringify({ name: campaignName, brand_name: campaignName }),
+    });
+    if (createRes.status === 401) {
+      throw new BackendUnauthorizedError();
+    }
+    if (!createRes.ok) {
+      const err = (await createRes.json().catch(() => ({}))) as { detail?: string };
+      throw new Error(err.detail ?? "Gagal membuat folder campaign di backend.");
+    }
+    campaign = (await createRes.json()) as { id: string };
+  }
   const scrapeRes = await fetch(`${session.baseUrl}/api/campaigns/${campaign.id}/scrape`, {
     method: "POST",
     headers: {

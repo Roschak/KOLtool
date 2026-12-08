@@ -816,3 +816,19 @@ def test_cors_and_private_network_access_for_vercel(monkeypatch: Any, tmp_path: 
     )
     assert blocked_preflight.status_code == 400
     assert "access-control-allow-origin" not in blocked_preflight.headers
+
+
+def test_scraper_rejects_feed_urls_and_parses_ig_json_and_indonesian() -> None:
+    feed_res, _ = asyncio.run(
+        scrape_batch(["https://www.instagram.com/", "https://www.instagram.com/reels"])
+    )
+    assert len(feed_res) == 2
+    assert all(r.metric_source == "URL Check (Bukan Link Post/Reel)" for r in feed_res)
+    assert all(r.metrics_status == "unavailable" for r in feed_res)
+
+    ig_json_html = '{"username":"beauty_kol","like_count":1847,"comment_count":63}'
+    parsed = parse_instagram_embed_html(ig_json_html, "https://www.instagram.com/reel/C9RealCode/")
+    assert parsed.username == "beauty_kol"
+    assert parsed.likes == 1847
+    assert parsed.comments == 63
+    assert parsed.metrics_status == "partial"
