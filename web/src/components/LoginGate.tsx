@@ -21,11 +21,35 @@ interface LoginGateProps {
   onAuthenticated: (session: BackendAuthSession) => void;
 }
 
+const BACKEND_URL_STORAGE_KEY = "kol_pulse_backend_url_v1";
+
+function loadInitialBackendUrl(): string {
+  const envUrl = import.meta.env.VITE_BACKEND_URL?.trim();
+  try {
+    const saved = localStorage.getItem(BACKEND_URL_STORAGE_KEY)?.trim();
+    if (saved) return saved;
+  } catch {
+    // Ignore storage unavailability
+  }
+  return envUrl || "http://127.0.0.1:8000";
+}
+
 export function LoginGate({ initialNotice, onAuthenticated }: LoginGateProps) {
-  const [baseUrl, setBaseUrl] = useState(
-    () => import.meta.env.VITE_BACKEND_URL || "http://127.0.0.1:8000"
-  );
+  const [baseUrl, setBaseUrl] = useState(() => loadInitialBackendUrl());
   const [showServerConfig, setShowServerConfig] = useState(false);
+
+  const handleBaseUrlChange = (nextUrl: string) => {
+    setBaseUrl(nextUrl);
+    try {
+      if (nextUrl.trim()) {
+        localStorage.setItem(BACKEND_URL_STORAGE_KEY, nextUrl.trim());
+      } else {
+        localStorage.removeItem(BACKEND_URL_STORAGE_KEY);
+      }
+    } catch {
+      // Ignore storage unavailability
+    }
+  };
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [deviceName, setDeviceName] = useState(() => {
@@ -79,11 +103,17 @@ export function LoginGate({ initialNotice, onAuthenticated }: LoginGateProps) {
         onAuthenticated(res as BackendAuthSession);
       }
     } catch (err) {
-      setErrorMsg(
-        err instanceof Error
-          ? err.message
-          : "Gagal menghubungi server login. Periksa koneksi Backend."
-      );
+      if (err instanceof TypeError) {
+        setErrorMsg(
+          `Koneksi ke ${baseUrl} gagal / terblokir CORS. Pastikan Python Backend sedang menyala di komputer Anda (atau masukkan URL Cloudflare Tunnel di "Atur Server Backend / Tunnel").`
+        );
+      } else {
+        setErrorMsg(
+          err instanceof Error
+            ? err.message
+            : "Gagal menghubungi server login. Periksa koneksi Backend."
+        );
+      }
     } finally {
       setBusy(false);
     }
@@ -221,7 +251,7 @@ export function LoginGate({ initialNotice, onAuthenticated }: LoginGateProps) {
                 <input
                   type="url"
                   value={baseUrl}
-                  onChange={(e) => setBaseUrl(e.target.value)}
+                  onChange={(e) => handleBaseUrlChange(e.target.value)}
                   placeholder="http://127.0.0.1:8000 atau https://xxx.trycloudflare.com"
                   className="min-h-[38px] flex-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 text-xs text-slate-900"
                 />

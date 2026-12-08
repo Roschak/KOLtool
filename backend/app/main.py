@@ -162,6 +162,7 @@ def create_app(db_path: Path | None = None) -> FastAPI:
         allow_origins=_allowed_origins(),
         allow_origin_regex=origin_regex,
         allow_credentials=False,
+        allow_private_network=True,
         allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
         allow_headers=["Authorization", "Content-Type"],
     )

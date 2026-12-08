@@ -781,3 +781,38 @@ def test_password_change_and_admin_reset_security(tmp_path: Path) -> None:
         ).status_code
         == 200
     )
+
+
+def test_cors_and_private_network_access_for_vercel(monkeypatch: Any, tmp_path: Path) -> None:
+    monkeypatch.setenv(
+        "KOL_CORS_ORIGINS",
+        "http://localhost:5173,https://koltool-pi.vercel.app",
+    )
+    db_file = tmp_path / "test_cors.db"
+    client = AsgiTestHelper(db_file)
+
+    allowed_preflight = client.request(
+        "OPTIONS",
+        "/api/auth/login",
+        headers={
+            "Origin": "https://koltool-pi.vercel.app",
+            "Access-Control-Request-Method": "POST",
+            "Access-Control-Request-Headers": "content-type",
+            "Access-Control-Request-Private-Network": "true",
+        },
+    )
+    assert allowed_preflight.status_code == 200
+    assert allowed_preflight.headers.get("access-control-allow-origin") == "https://koltool-pi.vercel.app"
+    assert allowed_preflight.headers.get("access-control-allow-private-network") == "true"
+
+    blocked_preflight = client.request(
+        "OPTIONS",
+        "/api/auth/login",
+        headers={
+            "Origin": "https://evil-attacker.example.com",
+            "Access-Control-Request-Method": "POST",
+            "Access-Control-Request-Private-Network": "true",
+        },
+    )
+    assert blocked_preflight.status_code == 400
+    assert "access-control-allow-origin" not in blocked_preflight.headers
