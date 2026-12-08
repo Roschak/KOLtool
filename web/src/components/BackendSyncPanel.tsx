@@ -14,6 +14,9 @@ import type { RawDeliverableInput } from "../core/types";
 import {
   backendAdminCreateUser,
   backendAdminInitSupabaseBucket,
+  backendAdminListUsers,
+  backendAdminResetUserPassword,
+  backendChangeOwnPassword,
   backendFetchDevices,
   backendHealthCheck,
   backendHeartbeat,
@@ -24,6 +27,7 @@ import {
   saveBackendSession,
   type BackendAuthSession,
   type BackendDeviceInfo,
+  type BackendUserSummary,
 } from "../platform/backendClient";
 
 interface BackendSyncPanelProps {
@@ -42,7 +46,9 @@ export function BackendSyncPanel({
     loadSavedBackendSession()
   );
   const [baseUrl, setBaseUrl] = useState(
-    () => loadSavedBackendSession()?.baseUrl ?? "http://127.0.0.1:8000"
+    () =>
+      loadSavedBackendSession()?.baseUrl ??
+      (import.meta.env.VITE_BACKEND_URL || "http://127.0.0.1:8000")
   );
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -64,6 +70,12 @@ export function BackendSyncPanel({
   const [igToken, setIgToken] = useState("");
   const [newUserEmail, setNewUserEmail] = useState("");
   const [newUserPass, setNewUserPass] = useState("");
+  const [currentOwnPass, setCurrentOwnPass] = useState("");
+  const [newOwnPass, setNewOwnPass] = useState("");
+  const [revokeOthersOnPassChange, setRevokeOthersOnPassChange] = useState(true);
+  const [adminUsers, setAdminUsers] = useState<BackendUserSummary[]>([]);
+  const [resetTargetId, setResetTargetId] = useState<string | null>(null);
+  const [resetTargetPass, setResetTargetPass] = useState("");
   const [busy, setBusy] = useState(false);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -117,6 +129,27 @@ export function BackendSyncPanel({
       window.clearInterval(timer);
     };
   }, [session?.token, onlyOnlineDevices]);
+
+  const refreshAdminUsers = async (activeSession: BackendAuthSession) => {
+    if (activeSession.role !== "superadmin") {
+      setAdminUsers([]);
+      return;
+    }
+    try {
+      const users = await backendAdminListUsers(activeSession);
+      setAdminUsers(users);
+    } catch {
+      // Ignore transient refresh errors
+    }
+  };
+
+  useEffect(() => {
+    if (session?.role === "superadmin") {
+      void refreshAdminUsers(session);
+    } else {
+      setAdminUsers([]);
+    }
+  }, [session?.token, session?.role]);
 
   const handleCheckServer = async () => {
     setErrorMsg(null);
@@ -176,9 +209,66 @@ export function BackendSyncPanel({
       const created = await backendAdminCreateUser(session, newUserEmail, newUserPass, "agency");
       setNewUserEmail("");
       setNewUserPass("");
+      await refreshAdminUsers(session);
       setStatusMsg(`Akun agency baru dibuat: ${created.email} (maks. 3 device).`);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "Gagal membuat akun.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleChangeOwnPassword = async () => {
+    if (!session) return;
+    setErrorMsg(null);
+    setStatusMsg(null);
+    if (!currentOwnPass || newOwnPass.length < 8) {
+      setErrorMsg("Isi password saat ini dan password baru minimal 8 karakter.");
+      return;
+    }
+    setBusy(true);
+    try {
+      const res = await backendChangeOwnPassword(
+        session,
+        currentOwnPass,
+        newOwnPass,
+        revokeOthersOnPassChange
+      );
+      setCurrentOwnPass("");
+      setNewOwnPass("");
+      await refreshDevices(session, onlyOnlineDevices);
+      setStatusMsg(
+        `Password untuk ${res.email} diperbarui.` +
+          (res.revoked_other_sessions > 0
+            ? ` ${res.revoked_other_sessions} sesi perangkat lain ikut dikeluarkan.`
+            : "")
+      );
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Gagal mengubah password.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleAdminResetPassword = async (targetUser: BackendUserSummary) => {
+    if (!session) return;
+    setErrorMsg(null);
+    setStatusMsg(null);
+    if (resetTargetPass.length < 8) {
+      setErrorMsg("Password baru minimal 8 karakter.");
+      return;
+    }
+    setBusy(true);
+    try {
+      const res = await backendAdminResetUserPassword(session, targetUser.id, resetTargetPass);
+      setResetTargetId(null);
+      setResetTargetPass("");
+      await refreshAdminUsers(session);
+      setStatusMsg(
+        `Password akun ${res.email} berhasil di-reset (${res.revoked_sessions} sesi aktif dicabut — user harus login ulang).`
+      );
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Gagal mereset password.");
     } finally {
       setBusy(false);
     }
@@ -465,11 +555,67 @@ export function BackendSyncPanel({
             {busy ? "Menjalankan Scraper Python..." : "Jalankan Auto-Scraper & Simpan ke Folder"}
           </button>
 
-          {session.role === "superadmin" && (
-            <div className="mt-3 space-y-2.5 rounded-xl border border-indigo-200 bg-indigo-50/60 p-3.5 text-xs">
-              <p className="font-semibold text-indigo-950">
-                Panel Superadmin — Tambah Akun & Cek Bucket Supabase
+          {/* Change Own Password (requires current password for security, especially for Superadmin) */}
+          <div className="space-y-2.5 rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="font-semibold text-slate-900">
+                Ganti Password Akun Saya ({session.role === "superadmin" ? "Superadmin" : "Agency"})
               </p>
+              <span className="text-[11px] text-slate-500">
+                Wajib verifikasi password lama (anti-takeover)
+              </span>
+            </div>
+            <div className="grid gap-2 sm:grid-cols-3">
+              <input
+                type="password"
+                value={currentOwnPass}
+                onChange={(e) => setCurrentOwnPass(e.target.value)}
+                placeholder="Password saat ini"
+                className="min-h-[38px] rounded-lg border border-slate-200 bg-white px-2.5 text-xs"
+              />
+              <input
+                type="password"
+                value={newOwnPass}
+                onChange={(e) => setNewOwnPass(e.target.value)}
+                placeholder="Password baru (min. 8 char)"
+                className="min-h-[38px] rounded-lg border border-slate-200 bg-white px-2.5 text-xs"
+              />
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void handleChangeOwnPassword()}
+                className="min-h-[38px] rounded-lg bg-slate-800 px-3 font-semibold text-white hover:bg-slate-900 disabled:opacity-50"
+              >
+                Simpan Password Baru
+              </button>
+            </div>
+            <label className="inline-flex cursor-pointer items-center gap-1.5 text-[11px] text-slate-600">
+              <input
+                type="checkbox"
+                checked={revokeOthersOnPassChange}
+                onChange={(e) => setRevokeOthersOnPassChange(e.target.checked)}
+                className="h-3.5 w-3.5 rounded border-slate-300"
+              />
+              Keluarkan semua device lain secara otomatis setelah password diganti
+            </label>
+          </div>
+
+          {session.role === "superadmin" && (
+            <div className="mt-3 space-y-3 rounded-xl border border-indigo-200 bg-indigo-50/60 p-3.5 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="font-semibold text-indigo-950">
+                  Panel Superadmin — Kelola Akun & Cek Bucket Supabase
+                </p>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void refreshAdminUsers(session)}
+                  className="inline-flex min-h-[28px] items-center gap-1 rounded border border-indigo-300 bg-white px-2 text-[11px] font-medium text-indigo-900 hover:bg-indigo-100"
+                >
+                  <RefreshCw className="h-3 w-3" />
+                  Refresh User
+                </button>
+              </div>
               <div className="grid gap-2 sm:grid-cols-3">
                 <input
                   type="email"
@@ -504,6 +650,77 @@ export function BackendSyncPanel({
                   </button>
                 </div>
               </div>
+
+              {adminUsers.length > 0 && (
+                <div className="space-y-2 border-t border-indigo-200/80 pt-2.5">
+                  <p className="text-[11px] font-semibold text-indigo-900">
+                    Daftar Akun ({adminUsers.length}) — Reset password hanya untuk akun Agency:
+                  </p>
+                  <div className="space-y-1.5">
+                    {adminUsers.map((u) => (
+                      <div
+                        key={u.id}
+                        className="flex flex-col gap-2 rounded-lg border border-indigo-200 bg-white px-3 py-2 sm:flex-row sm:items-center sm:justify-between"
+                      >
+                        <div>
+                          <span className="font-medium text-slate-900">{u.email}</span>
+                          <span className="ml-2 rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-slate-700">
+                            {u.role}
+                          </span>
+                          <span className="ml-2 text-[11px] text-slate-500">
+                            {u.active_devices_count}/3 device aktif
+                          </span>
+                        </div>
+
+                        {u.role === "superadmin" ? (
+                          <span className="text-[11px] font-medium text-indigo-700">
+                            Superadmin (ganti di bagian Ganti Password)
+                          </span>
+                        ) : resetTargetId === u.id ? (
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <input
+                              type="password"
+                              value={resetTargetPass}
+                              onChange={(e) => setResetTargetPass(e.target.value)}
+                              placeholder="Password baru (min. 8)"
+                              className="min-h-[32px] rounded border border-indigo-300 px-2 text-xs"
+                            />
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => void handleAdminResetPassword(u)}
+                              className="min-h-[32px] rounded bg-amber-600 px-2.5 text-[11px] font-semibold text-white hover:bg-amber-700"
+                            >
+                              Simpan Reset
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setResetTargetId(null);
+                                setResetTargetPass("");
+                              }}
+                              className="min-h-[32px] rounded border border-slate-200 px-2 text-[11px] text-slate-600 hover:bg-slate-50"
+                            >
+                              Batal
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setResetTargetId(u.id);
+                              setResetTargetPass("");
+                            }}
+                            className="min-h-[32px] rounded border border-amber-300 bg-amber-50 px-2.5 text-[11px] font-semibold text-amber-900 hover:bg-amber-100"
+                          >
+                            Reset Password User
+                          </button>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
           )}
         </div>

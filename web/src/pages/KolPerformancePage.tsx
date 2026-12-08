@@ -6,6 +6,7 @@ import {
   formatNumber,
   formatPercent,
 } from "../core/formatters";
+import { safeExternalUrl } from "../core/kpiEngine";
 import type { KolSummary, TierPerformanceRow } from "../core/types";
 
 interface KolPerformancePageProps {
@@ -369,11 +370,11 @@ export function KolPerformancePage({ kols, tiers }: KolPerformancePageProps) {
                       </p>
                     </div>
                   </div>
-                  {d.linkPost && (
+                  {safeExternalUrl(d.linkPost) && (
                     <a
-                      href={d.linkPost}
+                      href={safeExternalUrl(d.linkPost)!}
                       target="_blank"
-                      rel="noreferrer"
+                      rel="noopener noreferrer"
                       className="mt-2 inline-flex items-center gap-1 font-medium text-sky-700 hover:underline"
                     >
                       Lihat Konten <ExternalLink className="h-3 w-3" />

@@ -12,6 +12,7 @@ import {
   normalizePostUrl,
   resolveKolTier,
   safeDiv,
+  safeExternalUrl,
 } from "./kpiEngine";
 import { formatCompactNumber, formatNumber } from "./formatters";
 import type { CampaignConfig } from "./types";
@@ -286,5 +287,12 @@ describe("KPI Engine — Aggregation, Filtering & Insights", () => {
     expect(dup.duplicatesRemoved).toBe(1);
     expect(dup.rows).toHaveLength(1);
     expect(dup.rows[0]?.username).toBe("real_owner");
+
+    // XSS URL guard blocks javascript:/data:/vbscript: schemes
+    expect(safeExternalUrl("javascript:alert(1)")).toBeNull();
+    expect(safeExternalUrl("data:text/html,<script>alert(1)</script>")).toBeNull();
+    expect(safeExternalUrl("https://www.tiktok.com/@u/video/1")).toBe(
+      "https://www.tiktok.com/@u/video/1"
+    );
   });
 });

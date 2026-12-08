@@ -1,6 +1,5 @@
 import asyncio
 import os
-import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Annotated, Any
@@ -13,15 +12,22 @@ from .auth import (
     ActiveDeviceError,
     AuthContext,
     MAX_DEVICES_PER_ACCOUNT,
+    RateLimitError,
+    admin_reset_user_password,
     authenticate_bearer_token,
+    change_own_password,
+    check_login_rate_limit,
+    clear_login_failures,
     list_all_users,
     list_user_devices,
     login_with_device_limit,
+    record_login_failure,
     register_user,
 )
 from .cleanup_worker import retention_worker_loop, run_retention_cleanup
-from .db import db_session, expiry_iso, get_db_path, init_db, utc_iso
+from .db import utc_iso
 from .env_loader import load_env_file
+from .repository import get_repository
 from .scraper_service import normalize_post_url, scrape_batch
 from .supabase_client import ensure_supabase_bucket_exists, load_supabase_config
 
@@ -37,6 +43,16 @@ class AdminCreateUserBody(BaseModel):
     email: str = Field(min_length=5, max_length=160)
     password: str = Field(min_length=8, max_length=128)
     role: str = Field(default="agency")
+
+
+class ChangeOwnPasswordBody(BaseModel):
+    current_password: str = Field(min_length=1, max_length=128)
+    new_password: str = Field(min_length=8, max_length=128)
+    revoke_other_sessions: bool = True
+
+
+class AdminResetPasswordBody(BaseModel):
+    new_password: str = Field(min_length=8, max_length=128)
 
 
 class LoginBody(BaseModel):
@@ -112,7 +128,7 @@ def _allowed_origins() -> list[str]:
 
 
 def create_app(db_path: Path | None = None) -> FastAPI:
-    resolved_db = init_db(db_path or get_db_path())
+    repo = get_repository(db_path=db_path)
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
@@ -126,7 +142,7 @@ def create_app(db_path: Path | None = None) -> FastAPI:
             }
         stop_event = asyncio.Event()
         worker_task = asyncio.create_task(
-            retention_worker_loop(stop_event=stop_event, db_path=resolved_db)
+            retention_worker_loop(stop_event=stop_event, repo=repo)
         )
         try:
             yield
@@ -140,10 +156,11 @@ def create_app(db_path: Path | None = None) -> FastAPI:
         lifespan=lifespan,
     )
 
+    origin_regex = os.environ.get("KOL_CORS_ORIGIN_REGEX", "").strip() or None
     app.add_middleware(
         CORSMiddleware,
         allow_origins=_allowed_origins(),
-        allow_origin_regex=os.environ.get("KOL_CORS_ORIGIN_REGEX", r"^https://.*\.vercel\.app$"),
+        allow_origin_regex=origin_regex,
         allow_credentials=False,
         allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
         allow_headers=["Authorization", "Content-Type"],
@@ -155,6 +172,7 @@ def create_app(db_path: Path | None = None) -> FastAPI:
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["X-Frame-Options"] = "DENY"
         response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+        response.headers["X-Permitted-Cross-Domain-Policies"] = "none"
         if request.url.path.startswith("/api/auth"):
             response.headers["Cache-Control"] = "no-store"
         return response
@@ -168,7 +186,7 @@ def create_app(db_path: Path | None = None) -> FastAPI:
                 detail="Token autentikasi dibutuhkan.",
             )
         token = authorization.split(" ", 1)[1].strip()
-        ctx = authenticate_bearer_token(token, db_path=resolved_db)
+        ctx = authenticate_bearer_token(token, repo=repo)
         if not ctx:
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
@@ -188,7 +206,12 @@ def create_app(db_path: Path | None = None) -> FastAPI:
 
     @app.get("/health")
     def health() -> dict[str, str]:
-        return {"status": "ok", "service": "kol-pulse-backend", "time_utc": utc_iso()}
+        return {
+            "status": "ok",
+            "service": "kol-pulse-backend",
+            "database": repo.backend_name,
+            "time_utc": utc_iso(),
+        }
 
     @app.post("/api/auth/register", status_code=status.HTTP_201_CREATED)
     def api_register(body: RegisterBody) -> dict[str, str]:
@@ -199,7 +222,7 @@ def create_app(db_path: Path | None = None) -> FastAPI:
                 detail="Pendaftaran publik ditutup. Hubungi Superadmin untuk membuat akun baru.",
             )
         try:
-            return register_user(body.email, body.password, role="agency", db_path=resolved_db)
+            return register_user(body.email, body.password, role="agency", repo=repo)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -207,7 +230,7 @@ def create_app(db_path: Path | None = None) -> FastAPI:
     def api_admin_list_users(
         _admin: Annotated[AuthContext, Depends(require_superadmin)],
     ) -> list[dict[str, Any]]:
-        return list_all_users(db_path=resolved_db)
+        return list_all_users(repo=repo)
 
     @app.post("/api/admin/users", status_code=status.HTTP_201_CREATED)
     def api_admin_create_user(
@@ -215,12 +238,27 @@ def create_app(db_path: Path | None = None) -> FastAPI:
         _admin: Annotated[AuthContext, Depends(require_superadmin)],
     ) -> dict[str, str]:
         try:
-            return register_user(
-                body.email,
-                body.password,
-                role=body.role,
-                db_path=resolved_db,
+            return register_user(body.email, body.password, role=body.role, repo=repo)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/admin/users/{user_id}/reset-password")
+    def api_admin_reset_password(
+        user_id: str,
+        body: AdminResetPasswordBody,
+        admin: Annotated[AuthContext, Depends(require_superadmin)],
+    ) -> dict[str, Any]:
+        try:
+            return admin_reset_user_password(
+                admin_ctx=admin,
+                target_user_id=user_id,
+                new_password=body.new_password,
+                repo=repo,
             )
+        except LookupError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -230,10 +268,10 @@ def create_app(db_path: Path | None = None) -> FastAPI:
     ) -> dict[str, Any]:
         cfg = load_supabase_config()
         return {
+            "database_backend": repo.backend_name,
             "configured": cfg.is_storage_ready,
             "supabase_url": cfg.url or None,
             "bucket_name": cfg.bucket_name,
-            "has_db_url": bool(cfg.db_url),
             "last_bucket_check": getattr(app.state, "supabase_bucket_status", None),
         }
 
@@ -246,16 +284,26 @@ def create_app(db_path: Path | None = None) -> FastAPI:
         return res
 
     @app.post("/api/auth/login")
-    def api_login(body: LoginBody) -> dict[str, Any]:
+    def api_login(body: LoginBody, request: Request) -> dict[str, Any]:
+        client_host = request.client.host if request.client else "unknown"
+        rate_key = f"{client_host}:{body.email.strip().lower()}"
         try:
-            return login_with_device_limit(
+            check_login_rate_limit(rate_key)
+            res = login_with_device_limit(
                 email=body.email,
                 password=body.password,
                 device_id=body.device_id,
                 device_name=body.device_name,
                 replace_device_id=body.replace_device_id,
-                db_path=resolved_db,
+                repo=repo,
             )
+            clear_login_failures(rate_key)
+            return res
+        except RateLimitError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail=str(exc),
+            ) from exc
         except ActiveDeviceError as exc:
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
@@ -267,6 +315,7 @@ def create_app(db_path: Path | None = None) -> FastAPI:
                 },
             ) from exc
         except PermissionError as exc:
+            record_login_failure(rate_key)
             raise HTTPException(status_code=401, detail=str(exc)) from exc
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -276,78 +325,63 @@ def create_app(db_path: Path | None = None) -> FastAPI:
         ctx: Annotated[AuthContext, Depends(require_auth)],
         online_only: bool = False,
     ) -> dict[str, Any]:
-        info = list_user_devices(ctx.user_id, online_only=online_only, db_path=resolved_db)
+        info = list_user_devices(ctx.user_id, online_only=online_only, repo=repo)
         return {"current_device_id": ctx.device_id, **info}
 
     @app.post("/api/auth/heartbeat")
     def api_heartbeat(ctx: Annotated[AuthContext, Depends(require_auth)]) -> dict[str, Any]:
-        info = list_user_devices(ctx.user_id, online_only=False, db_path=resolved_db)
+        info = list_user_devices(ctx.user_id, online_only=False, repo=repo)
         return {"current_device_id": ctx.device_id, "time_utc": utc_iso(), **info}
 
     @app.post("/api/auth/logout")
     def api_logout(ctx: Annotated[AuthContext, Depends(require_auth)]) -> dict[str, bool]:
-        with db_session(resolved_db) as conn:
-            conn.execute("DELETE FROM device_sessions WHERE id = ?", (ctx.session_id,))
+        repo.delete_device_session(ctx.session_id)
         return {"logged_out": True}
+
+    @app.post("/api/auth/change-password")
+    def api_change_own_password(
+        body: ChangeOwnPasswordBody,
+        ctx: Annotated[AuthContext, Depends(require_auth)],
+    ) -> dict[str, Any]:
+        try:
+            return change_own_password(
+                ctx=ctx,
+                current_password=body.current_password,
+                new_password=body.new_password,
+                revoke_other_sessions=body.revoke_other_sessions,
+                repo=repo,
+            )
+        except PermissionError as exc:
+            raise HTTPException(status_code=401, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     @app.get("/api/campaigns")
     def api_list_campaigns(ctx: Annotated[AuthContext, Depends(require_auth)]) -> list[dict[str, Any]]:
-        with db_session(resolved_db) as conn:
-            rows = conn.execute(
-                """
-                SELECT c.*,
-                       (SELECT COUNT(*) FROM campaign_deliverables d WHERE d.campaign_id = c.id) AS deliverables_count
-                FROM campaign_folders c
-                WHERE c.owner_id = ?
-                ORDER BY c.created_at DESC
-                """,
-                (ctx.user_id,),
-            ).fetchall()
-        return [dict(r) for r in rows]
+        return repo.list_campaigns(ctx.user_id)
 
     @app.post("/api/campaigns", status_code=status.HTTP_201_CREATED)
     def api_create_campaign(
         body: CampaignCreateBody,
         ctx: Annotated[AuthContext, Depends(require_auth)],
     ) -> dict[str, Any]:
-        cid = f"cmp-{uuid.uuid4().hex[:12]}"
-        now = utc_iso()
-        exp = expiry_iso(90)
-        with db_session(resolved_db) as conn:
-            conn.execute(
-                """
-                INSERT INTO campaign_folders (
-                    id, owner_id, name, brand_name, sub_category, grid_month,
-                    budget_idr, target_kol_count, target_deliverables_count,
-                    target_views_kpi, target_engagement_kpi, created_at, expires_at, updated_at
-                )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    cid,
-                    ctx.user_id,
-                    body.name.strip(),
-                    body.brand_name.strip(),
-                    body.sub_category.strip(),
-                    body.grid_month.strip(),
-                    body.budget_idr,
-                    body.target_kol_count,
-                    body.target_deliverables_count,
-                    body.target_views_kpi,
-                    body.target_engagement_kpi,
-                    now,
-                    exp,
-                    now,
-                ),
-            )
-            row = conn.execute("SELECT * FROM campaign_folders WHERE id = ?", (cid,)).fetchone()
-        return dict(row)
+        return repo.create_campaign(
+            ctx.user_id,
+            {
+                "name": body.name.strip(),
+                "brand_name": body.brand_name.strip(),
+                "sub_category": body.sub_category.strip(),
+                "grid_month": body.grid_month.strip(),
+                "budget_idr": body.budget_idr,
+                "target_kol_count": body.target_kol_count,
+                "target_deliverables_count": body.target_deliverables_count,
+                "target_views_kpi": body.target_views_kpi,
+                "target_engagement_kpi": body.target_engagement_kpi,
+            },
+        )
 
-    def _assert_campaign_owner(conn, campaign_id: str, user_id: str) -> None:
-        row = conn.execute(
-            "SELECT owner_id FROM campaign_folders WHERE id = ?",
-            (campaign_id,),
-        ).fetchone()
+    def _assert_campaign_owner(campaign_id: str, user_id: str) -> None:
+        row = repo.get_campaign(campaign_id)
         if not row:
             raise HTTPException(status_code=404, detail="Folder campaign tidak ditemukan.")
         if str(row["owner_id"]) != user_id:
@@ -358,9 +392,8 @@ def create_app(db_path: Path | None = None) -> FastAPI:
         campaign_id: str,
         ctx: Annotated[AuthContext, Depends(require_auth)],
     ) -> dict[str, bool]:
-        with db_session(resolved_db) as conn:
-            _assert_campaign_owner(conn, campaign_id, ctx.user_id)
-            conn.execute("DELETE FROM campaign_folders WHERE id = ?", (campaign_id,))
+        _assert_campaign_owner(campaign_id, ctx.user_id)
+        repo.delete_campaign(campaign_id)
         return {"deleted": True}
 
     @app.get("/api/campaigns/{campaign_id}/deliverables")
@@ -368,13 +401,8 @@ def create_app(db_path: Path | None = None) -> FastAPI:
         campaign_id: str,
         ctx: Annotated[AuthContext, Depends(require_auth)],
     ) -> list[dict[str, Any]]:
-        with db_session(resolved_db) as conn:
-            _assert_campaign_owner(conn, campaign_id, ctx.user_id)
-            rows = conn.execute(
-                "SELECT * FROM campaign_deliverables WHERE campaign_id = ? ORDER BY rowid ASC",
-                (campaign_id,),
-            ).fetchall()
-        return [dict(r) for r in rows]
+        _assert_campaign_owner(campaign_id, ctx.user_id)
+        return repo.list_deliverables(campaign_id)
 
     @app.post("/api/campaigns/{campaign_id}/deliverables")
     def api_upsert_deliverables(
@@ -382,101 +410,35 @@ def create_app(db_path: Path | None = None) -> FastAPI:
         items: list[DeliverableIn],
         ctx: Annotated[AuthContext, Depends(require_auth)],
     ) -> dict[str, int]:
-        inserted = 0
-        updated = 0
-        with db_session(resolved_db) as conn:
-            _assert_campaign_owner(conn, campaign_id, ctx.user_id)
-            for item in items:
-                norm_url = normalize_post_url(item.link_post)
-                existing = (
-                    conn.execute(
-                        "SELECT id FROM campaign_deliverables WHERE campaign_id = ? AND normalized_url = ?",
-                        (campaign_id, norm_url),
-                    ).fetchone()
-                    if norm_url
-                    else None
-                )
-                if existing:
-                    conn.execute(
-                        """
-                        UPDATE campaign_deliverables
-                        SET kol_canonical_name = ?, username = ?, platform = ?, deliverable_type = ?,
-                            followers = ?, tier = ?, persona = ?, phase = ?, post_date = ?,
-                            rate_idr = ?, actual_views = ?, boosted_views = ?,
-                            likes = ?, comments = ?, shares = ?, saves = ?,
-                            metrics_status = ?, metric_source = ?, remarks = ?, last_updated_utc = ?
-                        WHERE id = ?
-                        """,
-                        (
-                            item.kol_canonical_name or item.username,
-                            item.username,
-                            item.platform,
-                            item.deliverable_type,
-                            item.followers,
-                            item.tier,
-                            item.persona,
-                            item.phase,
-                            item.post_date,
-                            item.rate_idr,
-                            item.actual_views,
-                            item.boosted_views,
-                            item.likes,
-                            item.comments,
-                            item.shares,
-                            item.saves,
-                            item.metrics_status,
-                            item.metric_source,
-                            item.remarks,
-                            item.last_updated_utc or utc_iso(),
-                            existing["id"],
-                        ),
-                    )
-                    updated += 1
-                else:
-                    did = f"del-{uuid.uuid4().hex[:12]}"
-                    conn.execute(
-                        """
-                        INSERT INTO campaign_deliverables (
-                            id, campaign_id, kol_canonical_name, username, platform, deliverable_type,
-                            followers, tier, persona, phase, post_date, link_post, normalized_url,
-                            rate_idr, actual_views, boosted_views, likes, comments, shares, saves,
-                            metrics_status, metric_source, remarks, last_updated_utc
-                        )
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                        """,
-                        (
-                            did,
-                            campaign_id,
-                            item.kol_canonical_name or item.username,
-                            item.username,
-                            item.platform,
-                            item.deliverable_type,
-                            item.followers,
-                            item.tier,
-                            item.persona,
-                            item.phase,
-                            item.post_date,
-                            item.link_post,
-                            norm_url,
-                            item.rate_idr,
-                            item.actual_views,
-                            item.boosted_views,
-                            item.likes,
-                            item.comments,
-                            item.shares,
-                            item.saves,
-                            item.metrics_status,
-                            item.metric_source,
-                            item.remarks,
-                            item.last_updated_utc or utc_iso(),
-                        ),
-                    )
-                    inserted += 1
-            conn.execute(
-                "UPDATE campaign_folders SET updated_at = ? WHERE id = ?",
-                (utc_iso(), campaign_id),
-            )
-        return {"inserted": inserted, "updated": updated}
+        _assert_campaign_owner(campaign_id, ctx.user_id)
+        normalized_items = [
+            {
+                "kol_canonical_name": item.kol_canonical_name or item.username,
+                "username": item.username,
+                "platform": item.platform,
+                "deliverable_type": item.deliverable_type,
+                "followers": item.followers,
+                "tier": item.tier,
+                "persona": item.persona,
+                "phase": item.phase,
+                "post_date": item.post_date,
+                "link_post": item.link_post,
+                "normalized_url": normalize_post_url(item.link_post),
+                "rate_idr": item.rate_idr,
+                "actual_views": item.actual_views,
+                "boosted_views": item.boosted_views,
+                "likes": item.likes,
+                "comments": item.comments,
+                "shares": item.shares,
+                "saves": item.saves,
+                "metrics_status": item.metrics_status,
+                "metric_source": item.metric_source,
+                "remarks": item.remarks,
+                "last_updated_utc": item.last_updated_utc or utc_iso(),
+            }
+            for item in items
+        ]
+        return repo.upsert_deliverables(campaign_id, normalized_items)
 
     @app.patch("/api/campaigns/{campaign_id}/deliverables/{deliverable_id}")
     def api_patch_deliverable(
@@ -485,35 +447,21 @@ def create_app(db_path: Path | None = None) -> FastAPI:
         body: DeliverablePatchBody,
         ctx: Annotated[AuthContext, Depends(require_auth)],
     ) -> dict[str, Any]:
-        with db_session(resolved_db) as conn:
-            _assert_campaign_owner(conn, campaign_id, ctx.user_id)
-            row = conn.execute(
-                "SELECT * FROM campaign_deliverables WHERE id = ? AND campaign_id = ?",
-                (deliverable_id, campaign_id),
-            ).fetchone()
-            if not row:
-                raise HTTPException(status_code=404, detail="Deliverable tidak ditemukan.")
+        _assert_campaign_owner(campaign_id, ctx.user_id)
+        existing = repo.get_deliverable(deliverable_id, campaign_id)
+        if not existing:
+            raise HTTPException(status_code=404, detail="Deliverable tidak ditemukan.")
 
-            fields = body.model_dump(exclude_unset=True)
-            if not fields:
-                return dict(row)
+        fields = body.model_dump(exclude_unset=True)
+        if not fields:
+            return existing
 
-            fields["last_updated_utc"] = utc_iso()
-            if "metrics_status" not in fields:
-                fields["metrics_status"] = "verified_manual"
-            if "metric_source" not in fields:
-                fields["metric_source"] = "Verified Creator Insight (Manual)"
-
-            set_clause = ", ".join(f"{k} = ?" for k in fields)
-            conn.execute(
-                f"UPDATE campaign_deliverables SET {set_clause} WHERE id = ?",
-                [*fields.values(), deliverable_id],
-            )
-            updated_row = conn.execute(
-                "SELECT * FROM campaign_deliverables WHERE id = ?",
-                (deliverable_id,),
-            ).fetchone()
-        return dict(updated_row)
+        fields["last_updated_utc"] = utc_iso()
+        if "metrics_status" not in fields:
+            fields["metrics_status"] = "verified_manual"
+        if "metric_source" not in fields:
+            fields["metric_source"] = "Verified Creator Insight (Manual)"
+        return repo.patch_deliverable(deliverable_id, fields)
 
     @app.post("/api/campaigns/{campaign_id}/scrape")
     async def api_scrape_campaign(
@@ -521,8 +469,7 @@ def create_app(db_path: Path | None = None) -> FastAPI:
         body: ScrapeBatchBody,
         ctx: Annotated[AuthContext, Depends(require_auth)],
     ) -> dict[str, Any]:
-        with db_session(resolved_db) as conn:
-            _assert_campaign_owner(conn, campaign_id, ctx.user_id)
+        _assert_campaign_owner(campaign_id, ctx.user_id)
 
         results, duplicates_skipped = await scrape_batch(
             urls=body.urls,
@@ -563,10 +510,9 @@ def create_app(db_path: Path | None = None) -> FastAPI:
 
     @app.post("/api/admin/run-retention-cleanup")
     def api_run_retention_cleanup(
-        ctx: Annotated[AuthContext, Depends(require_auth)],
+        _admin: Annotated[AuthContext, Depends(require_superadmin)],
     ) -> dict[str, Any]:
-        _ = ctx
-        return run_retention_cleanup(db_path=resolved_db)
+        return run_retention_cleanup(repo=repo)
 
     return app
 

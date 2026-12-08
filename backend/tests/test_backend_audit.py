@@ -14,6 +14,7 @@ from app.auth import register_user
 from app.cleanup_worker import run_retention_cleanup
 from app.env_loader import load_env_file
 from app.main import create_app
+from app.repository import SupabaseRestRepository, get_repository
 from app.scraper_service import (
     normalize_post_url,
     parse_instagram_embed_html,
@@ -444,3 +445,339 @@ def test_supabase_auto_bucket_creation_and_env_loader(tmp_path: Path) -> None:
         ensure_supabase_bucket_exists(cfg, transport=httpx.MockTransport(mock_handler_exists))
     )
     assert res_exists["status"] == "already_exists"
+
+
+def test_security_ssrf_guard_and_login_rate_limiter(tmp_path: Path) -> None:
+    db_file = tmp_path / "test_sec.db"
+    client = AsgiTestHelper(db_file)
+    register_user("sec@agency.com", "StrongPass!2026", role="agency", db_path=db_file)
+
+    # SSRF attack URLs must be blocked cleanly
+    ssrf_res, _ = asyncio.run(
+        scrape_batch(
+            [
+                "http://127.0.0.1:8000/admin",
+                "http://169.254.169.254/latest/meta-data/",
+                "http://localhost:5432/",
+            ]
+        )
+    )
+    assert len(ssrf_res) == 3
+    assert all(r.metric_source == "SSRF Security Guard" for r in ssrf_res)
+    assert all(r.metrics_status == "unavailable" for r in ssrf_res)
+
+    # Brute-force login rate limiter triggers 429 after 10 failures
+    for _ in range(10):
+        resp = client.post(
+            "/api/auth/login",
+            json={"email": "sec@agency.com", "password": "WrongPassword!", "device_id": "atk-dev"},
+        )
+        assert resp.status_code == 401
+
+    blocked = client.post(
+        "/api/auth/login",
+        json={"email": "sec@agency.com", "password": "StrongPass!2026", "device_id": "atk-dev"},
+    )
+    assert blocked.status_code == 429
+
+
+def test_supabase_rest_repository_crud_and_dedup(monkeypatch: Any, tmp_path: Path) -> None:
+    cfg = SupabaseConfig(
+        url="https://demo-project.supabase.co",
+        anon_key="sb_publishable_demo",
+        service_role_key="sb_secret_demo",
+        bucket_name="kol-pulse-files",
+        db_url="",
+    )
+
+    store: dict[str, list[dict[str, Any]]] = {
+        "agency_accounts": [],
+        "device_sessions": [],
+        "campaign_folders": [],
+        "campaign_deliverables": [],
+        "retention_audit_logs": [],
+    }
+
+    def mock_postgrest(request: httpx.Request) -> httpx.Response:
+        assert request.headers.get("apikey") == "sb_secret_demo"
+        assert request.headers.get("Authorization") == "Bearer sb_secret_demo"
+
+        table = request.url.path.split("/rest/v1/")[-1]
+        params = dict(request.url.params)
+        body = json.loads(request.content.decode("utf-8")) if request.content else None
+
+        if request.method == "GET":
+            rows = list(store[table])
+            for key, expr in params.items():
+                if key in ("select", "order", "limit"):
+                    continue
+                if expr.startswith("eq."):
+                    val = expr[3:]
+                    rows = [r for r in rows if str(r.get(key, "")) == val]
+                elif expr.startswith("lte."):
+                    val = expr[4:]
+                    rows = [r for r in rows if str(r.get(key, "")) <= val]
+                elif expr.startswith("in.(") and expr.endswith(")"):
+                    vals = set(expr[4:-1].split(","))
+                    rows = [r for r in rows if str(r.get(key, "")) in vals]
+            if "limit" in params:
+                rows = rows[: int(params["limit"])]
+            return httpx.Response(200, json=rows)
+
+        if request.method == "POST":
+            store[table].append(dict(body))
+            if request.headers.get("Prefer") == "return=representation":
+                return httpx.Response(201, json=[dict(body)])
+            return httpx.Response(201)
+
+        if request.method == "PATCH":
+            updated_rows: list[dict[str, Any]] = []
+            for r in store[table]:
+                match = True
+                for key, expr in params.items():
+                    if expr.startswith("eq.") and str(r.get(key, "")) != expr[3:]:
+                        match = False
+                if match:
+                    r.update(body)
+                    updated_rows.append(dict(r))
+            if request.headers.get("Prefer") == "return=representation":
+                return httpx.Response(200, json=updated_rows)
+            return httpx.Response(204)
+
+        if request.method == "DELETE":
+            deleted_rows: list[dict[str, Any]] = []
+            kept: list[dict[str, Any]] = []
+            for r in store[table]:
+                match = True
+                for key, expr in params.items():
+                    if expr.startswith("eq.") and str(r.get(key, "")) != expr[3:]:
+                        match = False
+                    elif expr.startswith("neq.") and str(r.get(key, "")) == expr[4:]:
+                        match = False
+                    elif expr.startswith("lte.") and not (str(r.get(key, "")) <= expr[4:]):
+                        match = False
+                    elif expr.startswith("in.(") and expr.endswith(")"):
+                        vals = set(expr[4:-1].split(","))
+                        if str(r.get(key, "")) not in vals:
+                            match = False
+                if match:
+                    deleted_rows.append(dict(r))
+                else:
+                    kept.append(r)
+            store[table] = kept
+            if request.headers.get("Prefer") == "return=representation":
+                return httpx.Response(200, json=deleted_rows)
+            return httpx.Response(204)
+
+        return httpx.Response(405)
+
+    repo = SupabaseRestRepository(config=cfg, transport=httpx.MockTransport(mock_postgrest))
+    assert repo.backend_name == "supabase"
+
+    user = repo.create_user("ops@agency.com", "scrypt$salt$hash", "agency")
+    assert user["email"] == "ops@agency.com"
+    assert repo.get_user_by_email("OPS@agency.com")["id"] == user["user_id"]
+
+    sid = repo.create_device_session(
+        user_id=user["user_id"],
+        device_id="dev-supa-1",
+        device_name="Mac Studio",
+        token_hash="hash-1",
+        now_iso="2026-06-01T00:00:00Z",
+        expires_at="2026-07-01T00:00:00Z",
+    )
+    assert len(store["device_sessions"]) == 1
+    assert sid == store["device_sessions"][0]["id"]
+
+    camp = repo.create_campaign(
+        owner_id=user["user_id"],
+        data={
+            "name": "Q3 Skincare",
+            "brand_name": "Lumina",
+            "sub_category": "Serum",
+            "grid_month": "2026-09",
+            "budget_idr": 125000000.0,
+            "target_kol_count": 10,
+            "target_deliverables_count": 20,
+            "target_views_kpi": 500000,
+            "target_engagement_kpi": 25000,
+        },
+    )
+    assert camp["name"] == "Q3 Skincare"
+
+    base_item = {
+        "kol_canonical_name": "Nadia",
+        "username": "@nadia",
+        "platform": "Instagram",
+        "deliverable_type": "IG Reels",
+        "followers": 42000,
+        "tier": "Micro",
+        "persona": "Beauty",
+        "phase": "Phase 1",
+        "post_date": "2026-09-01",
+        "link_post": "https://www.instagram.com/reel/Cxyz123/?igsh=abc",
+        "normalized_url": "https://www.instagram.com/reel/Cxyz123",
+        "rate_idr": 3500000.0,
+        "actual_views": 18234,
+        "boosted_views": 0,
+        "likes": None,
+        "comments": 41,
+        "shares": 12,
+        "saves": 88,
+        "metrics_status": "partial",
+        "metric_source": "Instagram Embed",
+        "remarks": "Likes hidden",
+        "last_updated_utc": "2026-09-02T00:00:00Z",
+    }
+    first_upsert = repo.upsert_deliverables(camp["id"], [base_item])
+    assert first_upsert == {"inserted": 1, "updated": 0}
+    second_upsert = repo.upsert_deliverables(
+        camp["id"], [{**base_item, "actual_views": 19001, "likes": 777, "metrics_status": "complete"}]
+    )
+    assert second_upsert == {"inserted": 0, "updated": 1}
+    delivs = repo.list_deliverables(camp["id"])
+    assert len(delivs) == 1
+    assert delivs[0]["actual_views"] == 19001
+    assert delivs[0]["likes"] == 777
+
+    # Force expiry in mock store and verify retention cleanup removes expired folder & logs audit
+    store["campaign_folders"][0]["expires_at"] = "2026-01-01T00:00:00Z"
+    cleanup = repo.run_retention_cleanup("2026-06-01T00:00:00Z")
+    assert cleanup["purged_count"] == 1
+    assert cleanup["purged_campaign_ids"] == [camp["id"]]
+    assert len(store["campaign_folders"]) == 0
+    assert len(store["retention_audit_logs"]) == 1
+
+    sid2 = repo.create_device_session(
+        user_id=user["user_id"],
+        device_id="dev-supa-2",
+        device_name="Office Laptop",
+        token_hash="hash-2",
+        now_iso="2026-06-01T00:00:00Z",
+        expires_at="2026-07-01T00:00:00Z",
+    )
+    assert len(store["device_sessions"]) == 2
+    repo.update_user_password(user["user_id"], "scrypt$newsalt$newhash")
+    assert repo.get_user_by_id(user["user_id"])["password_hash"] == "scrypt$newsalt$newhash"
+    revoked_count = repo.delete_user_sessions(user["user_id"], except_session_id=sid2)
+    assert revoked_count == 1
+    assert [s["id"] for s in store["device_sessions"]] == [sid2]
+
+    # Verify get_repository() auto-selection
+    monkeypatch.setenv("SUPABASE_URL", "https://demo-project.supabase.co")
+    monkeypatch.setenv("SUPABASE_SECRET_KEY", "sb_secret_demo")
+    assert get_repository().backend_name == "supabase"
+    assert get_repository(db_path=tmp_path / "override.db").backend_name == "sqlite"
+
+
+def test_password_change_and_admin_reset_security(tmp_path: Path) -> None:
+    db_file = tmp_path / "test_pw.db"
+    client = AsgiTestHelper(db_file)
+
+    seeded = seed_two_accounts(
+        "team1@kolpulse.local",
+        "Team1OldPass!2026",
+        "team2@kolpulse.local",
+        "Team2OldPass!2026",
+        superadmin_email="boss@kolpulse.local",
+        superadmin_password="BossOldPass!2026",
+        db_path=db_file,
+    )
+    boss_id = next(s["user_id"] for s in seeded if s["role"] == "superadmin")
+    team1_id = next(s["user_id"] for s in seeded if s["email"] == "team1@kolpulse.local")
+
+    # Log in superadmin on 2 devices, agency user on 1 device
+    boss_dev1_tok = client.post(
+        "/api/auth/login",
+        json={"email": "boss@kolpulse.local", "password": "BossOldPass!2026", "device_id": "boss-1"},
+    ).json()["token"]
+    boss_dev2_tok = client.post(
+        "/api/auth/login",
+        json={"email": "boss@kolpulse.local", "password": "BossOldPass!2026", "device_id": "boss-2"},
+    ).json()["token"]
+    team1_tok = client.post(
+        "/api/auth/login",
+        json={"email": "team1@kolpulse.local", "password": "Team1OldPass!2026", "device_id": "t1-1"},
+    ).json()["token"]
+
+    # 1. Agency user cannot reset anyone's password (403)
+    assert (
+        client.post(
+            f"/api/admin/users/{team1_id}/reset-password",
+            json={"new_password": "HijackPassword!99"},
+            headers={"Authorization": f"Bearer {team1_tok}"},
+        ).status_code
+        == 403
+    )
+
+    # 2. Admin reset endpoint MUST refuse resetting a Superadmin unilaterally (403)
+    refused = client.post(
+        f"/api/admin/users/{boss_id}/reset-password",
+        json={"new_password": "BossBypass!2026"},
+        headers={"Authorization": f"Bearer {boss_dev1_tok}"},
+    )
+    assert refused.status_code == 403
+
+    # 3. Superadmin resets agency user password -> succeeds and revokes active agency sessions
+    reset_ok = client.post(
+        f"/api/admin/users/{team1_id}/reset-password",
+        json={"new_password": "Team1Reset!2026"},
+        headers={"Authorization": f"Bearer {boss_dev1_tok}"},
+    )
+    assert reset_ok.status_code == 200
+    assert reset_ok.json()["revoked_sessions"] == 1
+    assert (
+        client.get("/api/auth/devices", headers={"Authorization": f"Bearer {team1_tok}"}).status_code
+        == 401
+    )
+    assert (
+        client.post(
+            "/api/auth/login",
+            json={"email": "team1@kolpulse.local", "password": "Team1OldPass!2026", "device_id": "t1-1"},
+        ).status_code
+        == 401
+    )
+    assert (
+        client.post(
+            "/api/auth/login",
+            json={"email": "team1@kolpulse.local", "password": "Team1Reset!2026", "device_id": "t1-1"},
+        ).status_code
+        == 200
+    )
+
+    # 4. Superadmin changing own password requires correct current_password
+    wrong_cur = client.post(
+        "/api/auth/change-password",
+        json={"current_password": "WrongOldPassword!", "new_password": "BossNewPass!2026"},
+        headers={"Authorization": f"Bearer {boss_dev1_tok}"},
+    )
+    assert wrong_cur.status_code == 401
+
+    ok_change = client.post(
+        "/api/auth/change-password",
+        json={
+            "current_password": "BossOldPass!2026",
+            "new_password": "BossNewPass!2026",
+            "revoke_other_sessions": True,
+        },
+        headers={"Authorization": f"Bearer {boss_dev1_tok}"},
+    )
+    assert ok_change.status_code == 200
+    assert ok_change.json()["revoked_other_sessions"] == 1
+    # Current session remains active; other device was kicked out
+    assert (
+        client.get("/api/auth/devices", headers={"Authorization": f"Bearer {boss_dev1_tok}"}).status_code
+        == 200
+    )
+    assert (
+        client.get("/api/auth/devices", headers={"Authorization": f"Bearer {boss_dev2_tok}"}).status_code
+        == 401
+    )
+    # New password works for subsequent logins
+    assert (
+        client.post(
+            "/api/auth/login",
+            json={"email": "boss@kolpulse.local", "password": "BossNewPass!2026", "device_id": "boss-3"},
+        ).status_code
+        == 200
+    )

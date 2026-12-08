@@ -32,6 +32,7 @@ import {
   formatNumber,
   formatPercent,
 } from "../core/formatters";
+import { safeExternalUrl } from "../core/kpiEngine";
 import type {
   CampaignConfig,
   CampaignInsight,
@@ -297,11 +298,11 @@ export function OverviewPage({
                   </p>
                 </div>
               </div>
-              {overview.bestContent.linkPost && (
+              {safeExternalUrl(overview.bestContent.linkPost) && (
                 <a
-                  href={overview.bestContent.linkPost}
+                  href={safeExternalUrl(overview.bestContent.linkPost)!}
                   target="_blank"
-                  rel="noreferrer"
+                  rel="noopener noreferrer"
                   className="inline-flex items-center gap-1 text-xs font-medium text-sky-700 hover:underline"
                 >
                   Buka Postingan <ExternalLink className="h-3 w-3" />
@@ -360,11 +361,11 @@ export function OverviewPage({
                   </p>
                 </div>
               </div>
-              {overview.lowestContent.linkPost && (
+              {safeExternalUrl(overview.lowestContent.linkPost) && (
                 <a
-                  href={overview.lowestContent.linkPost}
+                  href={safeExternalUrl(overview.lowestContent.linkPost)!}
                   target="_blank"
-                  rel="noreferrer"
+                  rel="noopener noreferrer"
                   className="inline-flex items-center gap-1 text-xs font-medium text-sky-700 hover:underline"
                 >
                   Periksa Postingan <ExternalLink className="h-3 w-3" />

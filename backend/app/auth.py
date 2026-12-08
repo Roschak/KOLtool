@@ -6,26 +6,53 @@ import hmac
 import json
 import os
 import secrets
-import sqlite3
+import time
 import uuid
+from collections import defaultdict, deque
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-from .db import db_session, utc_iso, utc_now
+from .db import utc_iso, utc_now
+from .repository import Repository, get_repository
 
 MAX_DEVICES_PER_ACCOUNT = 3
 SESSION_TTL_DAYS = 30
 ONLINE_WINDOW_SECONDS = 300  # 5 minutes = device considered online
+LOGIN_MAX_FAILURES = 10
+LOGIN_WINDOW_SECONDS = 300
 
-# Ephemeral secret fallback for local dev/testing; override via KOL_SECRET_KEY in production.
 _RUNTIME_DEV_SECRET = secrets.token_hex(32)
+_LOGIN_FAILURES: dict[str, deque[float]] = defaultdict(deque)
+
+
+class RateLimitError(Exception):
+    pass
 
 
 def _get_secret_key() -> bytes:
-    raw = os.environ.get("KOL_SECRET_KEY") or _RUNTIME_DEV_SECRET
+    raw = os.environ.get("KOL_SECRET_KEY", "").strip()
+    if len(raw) < 32 or "ganti-dengan" in raw.lower():
+        return _RUNTIME_DEV_SECRET.encode("utf-8")
     return raw.encode("utf-8")
+
+
+def check_login_rate_limit(rate_key: str) -> None:
+    now = time.monotonic()
+    bucket = _LOGIN_FAILURES[rate_key]
+    while bucket and (now - bucket[0]) > LOGIN_WINDOW_SECONDS:
+        bucket.popleft()
+    if len(bucket) >= LOGIN_MAX_FAILURES:
+        raise RateLimitError("Terlalu banyak percobaan login gagal. Coba lagi dalam 5 menit.")
+
+
+def record_login_failure(rate_key: str) -> None:
+    _LOGIN_FAILURES[rate_key].append(time.monotonic())
+
+
+def clear_login_failures(rate_key: str) -> None:
+    _LOGIN_FAILURES.pop(rate_key, None)
 
 
 def hash_password(password: str, salt: str | None = None) -> tuple[str, str]:
@@ -40,9 +67,23 @@ def hash_password(password: str, salt: str | None = None) -> tuple[str, str]:
     return base64.b64encode(digest).decode("ascii"), actual_salt
 
 
-def verify_password(password: str, expected_hash: str, salt: str) -> bool:
-    candidate, _ = hash_password(password, salt=salt)
-    return hmac.compare_digest(candidate, expected_hash)
+def encode_password_record(password: str) -> str:
+    pw_hash, salt = hash_password(password)
+    return f"scrypt${salt}${pw_hash}"
+
+
+def verify_password_record(password: str, stored_hash: str, legacy_salt: str = "") -> bool:
+    if stored_hash.startswith("scrypt$"):
+        parts = stored_hash.split("$", 2)
+        if len(parts) != 3:
+            return False
+        _, salt, expected_hash = parts
+        candidate, _ = hash_password(password, salt=salt)
+        return hmac.compare_digest(candidate, expected_hash)
+    if legacy_salt:
+        candidate, _ = hash_password(password, salt=legacy_salt)
+        return hmac.compare_digest(candidate, stored_hash)
+    return False
 
 
 def _hash_token(token: str) -> str:
@@ -101,64 +142,46 @@ class AuthContext:
     session_id: str
 
 
-def _purge_expired_sessions(conn: sqlite3.Connection, user_id: str) -> None:
-    now_iso = utc_iso()
-    conn.execute(
-        "DELETE FROM device_sessions WHERE user_id = ? AND expires_at <= ?",
-        (user_id, now_iso),
-    )
-
-
 def register_user(
     email: str,
     password: str,
     role: str = "agency",
     db_path: Path | None = None,
+    repo: Repository | None = None,
 ) -> dict[str, str]:
+    store = repo or get_repository(db_path=db_path)
     clean_email = email.strip().lower()
     if len(password) < 8:
         raise ValueError("Password minimal 8 karakter.")
     clean_role = role.strip().lower()
     if clean_role not in ("superadmin", "agency"):
         raise ValueError("Role harus 'superadmin' atau 'agency'.")
-    pw_hash, salt = hash_password(password)
-    user_id = f"usr-{uuid.uuid4().hex[:12]}"
-    created_at = utc_iso()
 
-    with db_session(db_path) as conn:
-        existing = conn.execute(
-            "SELECT id FROM users WHERE email = ?", (clean_email,)
-        ).fetchone()
-        if existing:
-            raise ValueError("Email sudah terdaftar.")
-        conn.execute(
-            """
-            INSERT INTO users (id, email, password_hash, password_salt, role, created_at)
-            VALUES (?, ?, ?, ?, ?, ?)
-            """,
-            (user_id, clean_email, pw_hash, salt, clean_role, created_at),
-        )
-    return {"user_id": user_id, "email": clean_email, "role": clean_role}
+    if store.get_user_by_email(clean_email):
+        raise ValueError("Email sudah terdaftar.")
+
+    stored = encode_password_record(password)
+    res = store.create_user(clean_email, stored, clean_role)
+    return {
+        "user_id": str(res["user_id"]),
+        "email": str(res["email"]),
+        "role": str(res["role"]),
+    }
 
 
-def list_all_users(db_path: Path | None = None) -> list[dict[str, Any]]:
-    with db_session(db_path) as conn:
-        rows = conn.execute(
-            """
-            SELECT u.id, u.email, u.role, u.created_at,
-                   (SELECT COUNT(*) FROM device_sessions d WHERE d.user_id = u.id) AS active_devices_count
-            FROM users u
-            ORDER BY u.created_at ASC
-            """
-        ).fetchall()
-    return [dict(r) for r in rows]
+def list_all_users(
+    db_path: Path | None = None,
+    repo: Repository | None = None,
+) -> list[dict[str, Any]]:
+    store = repo or get_repository(db_path=db_path)
+    return store.list_users_with_device_counts()
 
 
-def _annotate_device_online(row: sqlite3.Row, now: datetime) -> dict[str, Any]:
+def _annotate_device_online(row: dict[str, Any], now: datetime) -> dict[str, Any]:
     last_seen_str = str(row["last_seen_at"])
     is_online = False
     try:
-        dt = datetime.fromisoformat(last_seen_str)
+        dt = datetime.fromisoformat(last_seen_str.replace("Z", "+00:00"))
         if dt.tzinfo is None:
             dt = dt.replace(tzinfo=timezone.utc)
         is_online = (now - dt).total_seconds() <= ONLINE_WINDOW_SECONDS
@@ -179,118 +202,110 @@ def login_with_device_limit(
     device_name: str,
     replace_device_id: str | None = None,
     db_path: Path | None = None,
+    repo: Repository | None = None,
 ) -> dict[str, Any]:
+    store = repo or get_repository(db_path=db_path)
     clean_email = email.strip().lower()
     clean_device_id = device_id.strip()
     if not clean_device_id:
         raise ValueError("device_id wajib diisi.")
 
-    with db_session(db_path) as conn:
-        user = conn.execute(
-            "SELECT id, email, password_hash, password_salt, role FROM users WHERE email = ?",
-            (clean_email,),
-        ).fetchone()
-        if not user or not verify_password(password, user["password_hash"], user["password_salt"]):
-            raise PermissionError("Email atau password salah.")
+    user = store.get_user_by_email(clean_email)
+    if not user or not verify_password_record(
+        password,
+        str(user["password_hash"]),
+        str(user.get("password_salt") or ""),
+    ):
+        raise PermissionError("Email atau password salah.")
 
-        user_id = str(user["id"])
-        _purge_expired_sessions(conn, user_id)
+    user_id = str(user["id"])
+    now = utc_now()
+    now_iso = utc_iso(now)
+    exp_iso = utc_iso(now + timedelta(days=SESSION_TTL_DAYS))
 
-        active_rows = conn.execute(
-            """
-            SELECT id, device_id, device_name, created_at, last_seen_at
-            FROM device_sessions
-            WHERE user_id = ?
-            ORDER BY last_seen_at DESC
-            """,
-            (user_id,),
-        ).fetchall()
+    store.purge_expired_user_sessions(user_id, now_iso)
+    active_rows = store.list_user_device_sessions(user_id)
 
-        now = utc_now()
-        now_iso = utc_iso(now)
-        exp_iso = utc_iso(now + timedelta(days=SESSION_TTL_DAYS))
+    existing_same = next((r for r in active_rows if r["device_id"] == clean_device_id), None)
+    if existing_same:
+        session_id = str(existing_same["id"])
+        token = sign_session_token(session_id, user_id, clean_device_id, exp_iso)
+        store.update_device_session(
+            session_id=session_id,
+            device_name=device_name.strip() or str(existing_same["device_name"]),
+            token_hash=_hash_token(token),
+            now_iso=now_iso,
+            expires_at=exp_iso,
+        )
+    else:
+        if len(active_rows) >= MAX_DEVICES_PER_ACCOUNT:
+            if replace_device_id:
+                target = next(
+                    (r for r in active_rows if r["device_id"] == replace_device_id.strip()),
+                    None,
+                )
+                if not target:
+                    raise ValueError("replace_device_id tidak ditemukan di sesi aktif.")
+                store.delete_device_session(str(target["id"]))
+            else:
+                raise ActiveDeviceError(
+                    active_devices=[
+                        {
+                            "device_id": str(r["device_id"]),
+                            "device_name": str(r["device_name"]),
+                            "last_seen_at": str(r["last_seen_at"]),
+                        }
+                        for r in active_rows
+                    ]
+                )
 
-        existing_same = next((r for r in active_rows if r["device_id"] == clean_device_id), None)
-        if existing_same:
-            session_id = str(existing_same["id"])
-            token = sign_session_token(session_id, user_id, clean_device_id, exp_iso)
-            conn.execute(
-                """
-                UPDATE device_sessions
-                SET device_name = ?, token_hash = ?, last_seen_at = ?, expires_at = ?
-                WHERE id = ?
-                """,
-                (device_name.strip() or existing_same["device_name"], _hash_token(token), now_iso, exp_iso, session_id),
-            )
-        else:
-            if len(active_rows) >= MAX_DEVICES_PER_ACCOUNT:
-                if replace_device_id:
-                    target = next(
-                        (r for r in active_rows if r["device_id"] == replace_device_id.strip()),
-                        None,
-                    )
-                    if not target:
-                        raise ValueError("replace_device_id tidak ditemukan di sesi aktif.")
-                    conn.execute("DELETE FROM device_sessions WHERE id = ?", (target["id"],))
-                else:
-                    raise ActiveDeviceError(
-                        active_devices=[
-                            {
-                                "device_id": str(r["device_id"]),
-                                "device_name": str(r["device_name"]),
-                                "last_seen_at": str(r["last_seen_at"]),
-                            }
-                            for r in active_rows
-                        ]
-                    )
+        # Predictable session_id before signing token
+        session_id = str(uuid.uuid4())
+        # Create session with temporary placeholder, then store exact token_hash?
+        # Even better: pass session_id or sign using a helper! Let's create token directly:
+        # Note: SqliteRepository/SupabaseRestRepository generates UUID inside create_device_session;
+        # let's align by passing token_hash after or let create_device_session accept session_id?
+        # Wait: store.create_device_session returns sid; let's sign token with returned sid and update!
+        created_sid = store.create_device_session(
+            user_id=user_id,
+            device_id=clean_device_id,
+            device_name=device_name.strip() or "Unknown Device",
+            token_hash="pending",
+            now_iso=now_iso,
+            expires_at=exp_iso,
+        )
+        token = sign_session_token(created_sid, user_id, clean_device_id, exp_iso)
+        store.update_device_session(
+            session_id=created_sid,
+            device_name=device_name.strip() or "Unknown Device",
+            token_hash=_hash_token(token),
+            now_iso=now_iso,
+            expires_at=exp_iso,
+        )
 
-            session_id = f"ses-{uuid.uuid4().hex[:12]}"
-            token = sign_session_token(session_id, user_id, clean_device_id, exp_iso)
-            conn.execute(
-                """
-                INSERT INTO device_sessions (id, user_id, device_id, device_name, token_hash, created_at, last_seen_at, expires_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    session_id,
-                    user_id,
-                    clean_device_id,
-                    device_name.strip() or "Unknown Device",
-                    _hash_token(token),
-                    now_iso,
-                    now_iso,
-                    exp_iso,
-                ),
-            )
+    updated_devices = store.list_user_device_sessions(user_id)
+    annotated = [_annotate_device_online(r, now) for r in updated_devices]
 
-        updated_devices = conn.execute(
-            "SELECT device_id, device_name, last_seen_at FROM device_sessions WHERE user_id = ? ORDER BY last_seen_at DESC",
-            (user_id,),
-        ).fetchall()
-        annotated = [_annotate_device_online(r, now) for r in updated_devices]
-
-        return {
-            "token": token,
-            "user": {"id": user_id, "email": str(user["email"]), "role": str(user["role"])},
-            "max_devices": MAX_DEVICES_PER_ACCOUNT,
-            "connected_count": len(annotated),
-            "online_count": sum(1 for d in annotated if d["is_online"]),
-            "active_devices": annotated,
-        }
+    return {
+        "token": token,
+        "user": {"id": user_id, "email": str(user["email"]), "role": str(user["role"])},
+        "max_devices": MAX_DEVICES_PER_ACCOUNT,
+        "connected_count": len(annotated),
+        "online_count": sum(1 for d in annotated if d["is_online"]),
+        "active_devices": annotated,
+    }
 
 
 def list_user_devices(
     user_id: str,
     online_only: bool = False,
     db_path: Path | None = None,
+    repo: Repository | None = None,
 ) -> dict[str, Any]:
+    store = repo or get_repository(db_path=db_path)
     now = utc_now()
-    with db_session(db_path) as conn:
-        _purge_expired_sessions(conn, user_id)
-        rows = conn.execute(
-            "SELECT device_id, device_name, created_at, last_seen_at, expires_at FROM device_sessions WHERE user_id = ? ORDER BY last_seen_at DESC",
-            (user_id,),
-        ).fetchall()
+    store.purge_expired_user_sessions(user_id, utc_iso(now))
+    rows = store.list_user_device_sessions(user_id)
     devices = [_annotate_device_online(r, now) for r in rows]
     online_count = sum(1 for d in devices if d["is_online"])
     filtered = [d for d in devices if d["is_online"]] if online_only else devices
@@ -302,7 +317,11 @@ def list_user_devices(
     }
 
 
-def authenticate_bearer_token(token: str, db_path: Path | None = None) -> AuthContext | None:
+def authenticate_bearer_token(
+    token: str,
+    db_path: Path | None = None,
+    repo: Repository | None = None,
+) -> AuthContext | None:
     payload = decode_and_verify_token(token)
     if not payload:
         return None
@@ -312,34 +331,105 @@ def authenticate_bearer_token(token: str, db_path: Path | None = None) -> AuthCo
     if not session_id or not user_id or not device_id:
         return None
 
-    now_iso = utc_iso()
+    store = repo or get_repository(db_path=db_path)
+    now = utc_now()
+    now_iso = utc_iso(now)
     token_digest = _hash_token(token)
 
-    with db_session(db_path) as conn:
-        row = conn.execute(
-            """
-            SELECT s.id, s.token_hash, s.expires_at, u.email, u.role
-            FROM device_sessions s
-            JOIN users u ON u.id = s.user_id
-            WHERE s.id = ? AND s.user_id = ? AND s.device_id = ?
-            """,
-            (session_id, user_id, device_id),
-        ).fetchone()
-        if not row:
-            return None
-        if str(row["expires_at"]) <= now_iso:
-            conn.execute("DELETE FROM device_sessions WHERE id = ?", (session_id,))
-            return None
-        if not hmac.compare_digest(str(row["token_hash"]), token_digest):
-            return None
-        conn.execute(
-            "UPDATE device_sessions SET last_seen_at = ? WHERE id = ?",
-            (now_iso, session_id),
+    row = store.get_session_with_user(session_id, user_id, device_id)
+    if not row:
+        return None
+
+    exp_dt = datetime.fromisoformat(str(row["expires_at"]).replace("Z", "+00:00"))
+    if exp_dt.tzinfo is None:
+        exp_dt = exp_dt.replace(tzinfo=timezone.utc)
+    if exp_dt <= now:
+        store.delete_device_session(session_id)
+        return None
+
+    if not hmac.compare_digest(str(row["token_hash"]), token_digest):
+        return None
+
+    store.touch_device_session(session_id, now_iso)
+    return AuthContext(
+        user_id=user_id,
+        email=str(row["email"]),
+        role=str(row["role"]),
+        device_id=device_id,
+        session_id=session_id,
+    )
+
+
+def change_own_password(
+    ctx: AuthContext,
+    current_password: str,
+    new_password: str,
+    revoke_other_sessions: bool = True,
+    db_path: Path | None = None,
+    repo: Repository | None = None,
+) -> dict[str, Any]:
+    """Updates the authenticated user's own password after verifying the current password."""
+    store = repo or get_repository(db_path=db_path)
+    user = store.get_user_by_id(ctx.user_id)
+    if not user:
+        raise PermissionError("Akun tidak ditemukan.")
+    if not verify_password_record(
+        current_password,
+        str(user["password_hash"]),
+        str(user.get("password_salt") or ""),
+    ):
+        raise PermissionError("Password saat ini salah.")
+    if len(new_password) < 8:
+        raise ValueError("Password baru minimal 8 karakter.")
+    if current_password == new_password:
+        raise ValueError("Password baru harus berbeda dari password saat ini.")
+
+    store.update_user_password(ctx.user_id, encode_password_record(new_password))
+    revoked = (
+        store.delete_user_sessions(ctx.user_id, except_session_id=ctx.session_id)
+        if revoke_other_sessions
+        else 0
+    )
+    return {
+        "updated": True,
+        "email": str(user["email"]),
+        "role": str(user["role"]),
+        "revoked_other_sessions": revoked,
+    }
+
+
+def admin_reset_user_password(
+    admin_ctx: AuthContext,
+    target_user_id: str,
+    new_password: str,
+    db_path: Path | None = None,
+    repo: Repository | None = None,
+) -> dict[str, Any]:
+    """
+    Allows a Superadmin to reset an agency user's password and revoke all active sessions.
+    Refuses to reset Superadmin accounts unilaterally so admins cannot lock each other out
+    without verifying the current password.
+    """
+    if admin_ctx.role != "superadmin":
+        raise PermissionError("Hak akses Superadmin diperlukan untuk mereset password user.")
+    if len(new_password) < 8:
+        raise ValueError("Password baru minimal 8 karakter.")
+
+    store = repo or get_repository(db_path=db_path)
+    target = store.get_user_by_id(target_user_id)
+    if not target:
+        raise LookupError("Akun user tidak ditemukan.")
+    if str(target["role"]) == "superadmin":
+        raise PermissionError(
+            "Akun Superadmin tidak bisa di-reset sepihak. Gunakan fitur Ganti Password dengan verifikasi password lama."
         )
-        return AuthContext(
-            user_id=user_id,
-            email=str(row["email"]),
-            role=str(row["role"]),
-            device_id=device_id,
-            session_id=session_id,
-        )
+
+    store.update_user_password(target_user_id, encode_password_record(new_password))
+    revoked = store.delete_user_sessions(target_user_id)
+    return {
+        "reset": True,
+        "user_id": str(target["id"]),
+        "email": str(target["email"]),
+        "role": str(target["role"]),
+        "revoked_sessions": revoked,
+    }

@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import json
 import re
+import socket
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from typing import Any
@@ -11,6 +13,51 @@ from urllib.parse import urlparse
 import httpx
 
 from .db import utc_iso
+
+BLOCKED_HOSTS = {"localhost", "metadata.google.internal"}
+
+
+def is_safe_public_url(raw_url: str) -> tuple[bool, str]:
+    """
+    SSRF guard: allows only public http/https URLs and blocks loopback,
+    link-local (169.254.169.254), and private RFC1918/ULA network targets.
+    """
+    try:
+        parsed = urlparse(raw_url)
+    except Exception:
+        return False, "URL tidak valid."
+
+    if parsed.scheme.lower() not in ("http", "https"):
+        return False, "Hanya skema http/https yang diizinkan."
+
+    host = (parsed.hostname or "").strip().lower()
+    if not host or host in BLOCKED_HOSTS or host.endswith((".local", ".internal")):
+        return False, "Host internal/lokal diblokir untuk mencegah SSRF."
+
+    try:
+        ip = ipaddress.ip_address(host)
+        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast:
+            return False, "Alamat IP privat/internal diblokir."
+    except ValueError:
+        # Domain name: verify DNS does not resolve to a private/loopback IP when resolvable
+        try:
+            infos = socket.getaddrinfo(host, None)
+            for info in infos:
+                addr_str = str(info[4][0])
+                ip_obj = ipaddress.ip_address(addr_str)
+                if (
+                    ip_obj.is_private
+                    or ip_obj.is_loopback
+                    or ip_obj.is_link_local
+                    or ip_obj.is_reserved
+                    or ip_obj.is_multicast
+                ):
+                    return False, "Domain mengarah ke alamat IP internal yang diblokir."
+        except socket.gaierror:
+            # Allow offline/unit-test domain parsing; httpx request itself will fail safely if unresolvable
+            pass
+
+    return True, ""
 
 REQUEST_HEADERS = {
     "User-Agent": (
@@ -393,6 +440,28 @@ async def scrape_single_url(
     norm_url = normalize_post_url(url)
     platform = detect_platform(norm_url)
     now_utc = utc_iso()
+
+    is_safe, reason = is_safe_public_url(norm_url)
+    if not is_safe:
+        return ScrapedMetricResult(
+            username="blocked",
+            kol_canonical_name="blocked",
+            platform=platform,
+            deliverable_type="Content",
+            link_post=url,
+            normalized_url=norm_url,
+            followers=None,
+            actual_views=None,
+            likes=None,
+            comments=None,
+            shares=None,
+            saves=None,
+            post_date=None,
+            metrics_status="unavailable",
+            metric_source="SSRF Security Guard",
+            remarks=reason,
+            last_updated_utc=now_utc,
+        )
 
     if platform == "TikTok":
         try:

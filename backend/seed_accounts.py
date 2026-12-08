@@ -6,8 +6,8 @@ import secrets
 from pathlib import Path
 
 from app.auth import register_user
-from app.db import db_session, get_db_path, init_db
 from app.env_loader import load_env_file
+from app.repository import get_repository
 
 
 def seed_two_accounts(
@@ -21,9 +21,9 @@ def seed_two_accounts(
 ) -> list[dict[str, str]]:
     """
     Provisions 1 Superadmin account (if supplied) and 2 independent agency accounts,
-    each allowing up to 3 concurrent active devices.
+    each allowing up to 3 concurrent active devices. Uses Supabase automatically when configured.
     """
-    resolved = init_db(db_path or get_db_path())
+    repo = get_repository(db_path=db_path)
     specs: list[tuple[str, str, str]] = []
     if superadmin_email and superadmin_password:
         specs.append((superadmin_email, superadmin_password, "superadmin"))
@@ -37,11 +37,7 @@ def seed_two_accounts(
     created: list[dict[str, str]] = []
     for email, password, role in specs:
         clean_email = email.strip().lower()
-        with db_session(resolved) as conn:
-            existing = conn.execute(
-                "SELECT id, email, role FROM users WHERE email = ?",
-                (clean_email,),
-            ).fetchone()
+        existing = repo.get_user_by_email(clean_email)
         if existing:
             created.append(
                 {
@@ -52,7 +48,7 @@ def seed_two_accounts(
                 }
             )
         else:
-            res = register_user(clean_email, password, role=role, db_path=resolved)
+            res = register_user(clean_email, password, role=role, repo=repo)
             created.append({**res, "status": "created"})
     return created
 
@@ -80,6 +76,8 @@ def main() -> None:
     p1 = args.pass1 or secrets.token_urlsafe(12)
     p2 = args.pass2 or secrets.token_urlsafe(12)
 
+    repo = get_repository()
+    print(f"Target database backend: {repo.backend_name}")
     results = seed_two_accounts(
         args.email1,
         p1,

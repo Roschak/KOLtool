@@ -26,6 +26,14 @@ export interface MaxDevicesConflictError {
   activeDevices: BackendDeviceInfo[];
 }
 
+export interface BackendUserSummary {
+  id: string;
+  email: string;
+  role: string;
+  created_at: string;
+  active_devices_count: number;
+}
+
 const SESSION_STORAGE_KEY = "kol_pulse_backend_session_v1";
 const DEVICE_ID_KEY = "kol_pulse_device_id_v1";
 
@@ -169,6 +177,90 @@ export async function backendAdminCreateUser(
     throw new Error(err.detail ?? "Gagal membuat akun.");
   }
   return (await res.json()) as { user_id: string; email: string; role: string };
+}
+
+export async function backendAdminListUsers(
+  session: BackendAuthSession
+): Promise<BackendUserSummary[]> {
+  const res = await fetch(`${session.baseUrl}/api/admin/users`, {
+    method: "GET",
+    headers: { Authorization: `Bearer ${session.token}` },
+  });
+  if (!res.ok) {
+    const err = (await res.json().catch(() => ({}))) as { detail?: string };
+    throw new Error(err.detail ?? "Gagal mengambil daftar akun.");
+  }
+  return (await res.json()) as BackendUserSummary[];
+}
+
+export async function backendAdminResetUserPassword(
+  session: BackendAuthSession,
+  userId: string,
+  newPassword: string
+): Promise<{
+  reset: boolean;
+  user_id: string;
+  email: string;
+  role: string;
+  revoked_sessions: number;
+}> {
+  const res = await fetch(
+    `${session.baseUrl}/api/admin/users/${encodeURIComponent(userId)}/reset-password`,
+    {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${session.token}`,
+      },
+      body: JSON.stringify({ new_password: newPassword }),
+    }
+  );
+  if (!res.ok) {
+    const err = (await res.json().catch(() => ({}))) as { detail?: string };
+    throw new Error(err.detail ?? "Gagal mereset password user.");
+  }
+  return (await res.json()) as {
+    reset: boolean;
+    user_id: string;
+    email: string;
+    role: string;
+    revoked_sessions: number;
+  };
+}
+
+export async function backendChangeOwnPassword(
+  session: BackendAuthSession,
+  currentPassword: string,
+  newPassword: string,
+  revokeOtherSessions = true
+): Promise<{
+  updated: boolean;
+  email: string;
+  role: string;
+  revoked_other_sessions: number;
+}> {
+  const res = await fetch(`${session.baseUrl}/api/auth/change-password`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${session.token}`,
+    },
+    body: JSON.stringify({
+      current_password: currentPassword,
+      new_password: newPassword,
+      revoke_other_sessions: revokeOtherSessions,
+    }),
+  });
+  if (!res.ok) {
+    const err = (await res.json().catch(() => ({}))) as { detail?: string };
+    throw new Error(err.detail ?? "Gagal mengubah password.");
+  }
+  return (await res.json()) as {
+    updated: boolean;
+    email: string;
+    role: string;
+    revoked_other_sessions: number;
+  };
 }
 
 export async function backendAdminInitSupabaseBucket(

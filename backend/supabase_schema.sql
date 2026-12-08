@@ -118,6 +118,31 @@ BEGIN
 END;
 $$;
 
+-- 7. Row Level Security (WAJIB AKTIF agar publishable key di browser tidak bisa query tabel langsung)
+ALTER TABLE public.agency_accounts ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.device_sessions ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.campaign_folders ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.campaign_deliverables ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.retention_audit_logs ENABLE ROW LEVEL SECURITY;
+
+-- Kebijakan default: tolak akses langsung dari role publik (anon/authenticated);
+-- hanya Backend dengan Secret Key (service_role) yang dapat mengelola data secara tervalidasi.
+DROP POLICY IF EXISTS deny_public_agency_accounts ON public.agency_accounts;
+CREATE POLICY deny_public_agency_accounts ON public.agency_accounts FOR ALL TO anon, authenticated USING (false) WITH CHECK (false);
+
+DROP POLICY IF EXISTS deny_public_device_sessions ON public.device_sessions;
+CREATE POLICY deny_public_device_sessions ON public.device_sessions FOR ALL TO anon, authenticated USING (false) WITH CHECK (false);
+
+DROP POLICY IF EXISTS deny_public_campaign_folders ON public.campaign_folders;
+CREATE POLICY deny_public_campaign_folders ON public.campaign_folders FOR ALL TO anon, authenticated USING (false) WITH CHECK (false);
+
+DROP POLICY IF EXISTS deny_public_campaign_deliverables ON public.campaign_deliverables;
+CREATE POLICY deny_public_campaign_deliverables ON public.campaign_deliverables FOR ALL TO anon, authenticated USING (false) WITH CHECK (false);
+
+DROP POLICY IF EXISTS deny_public_retention_logs ON public.retention_audit_logs;
+CREATE POLICY deny_public_retention_logs ON public.retention_audit_logs FOR ALL TO anon, authenticated USING (false) WITH CHECK (false);
+
 -- Opsional: Aktifkan pg_cron di Supabase (Database -> Extensions -> pg_cron)
 -- lalu jalankan baris di bawah agar otomatis jalan tiap jam 02:00 UTC:
 -- SELECT cron.schedule('kol_pulse_90d_cleanup', '0 2 * * *', 'SELECT public.run_campaign_retention_cleanup();');
+w

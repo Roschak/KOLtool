@@ -6,6 +6,7 @@ import {
   formatNumber,
   formatPercent,
 } from "../core/formatters";
+import { safeExternalUrl } from "../core/kpiEngine";
 import type { ContentDeliverableRow, RawDeliverableInput } from "../core/types";
 
 interface ContentPerformancePageProps {
@@ -150,11 +151,11 @@ export function ContentPerformancePage({
                     {d.kolCanonicalName} · {d.platform} · {d.tier} · {d.postDate ?? "—"}
                   </p>
                 </div>
-                {d.linkPost && (
+                {safeExternalUrl(d.linkPost) && (
                   <a
-                    href={d.linkPost}
+                    href={safeExternalUrl(d.linkPost)!}
                     target="_blank"
-                    rel="noreferrer"
+                    rel="noopener noreferrer"
                     aria-label={`Buka konten ${d.username}`}
                     className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-slate-200 text-sky-700 hover:bg-slate-50"
                   >
@@ -273,11 +274,11 @@ export function ContentPerformancePage({
                           Edit
                         </button>
                       )}
-                      {d.linkPost ? (
+                      {safeExternalUrl(d.linkPost) ? (
                         <a
-                          href={d.linkPost}
+                          href={safeExternalUrl(d.linkPost)!}
                           target="_blank"
-                          rel="noreferrer"
+                          rel="noopener noreferrer"
                           className="inline-flex items-center gap-1 font-medium text-sky-700 hover:underline"
                         >
                           Buka <ExternalLink className="h-3 w-3" />

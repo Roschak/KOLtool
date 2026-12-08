@@ -24,10 +24,18 @@ class SupabaseConfig:
 
 
 def load_supabase_config() -> SupabaseConfig:
+    anon_or_pub = (
+        os.environ.get("SUPABASE_PUBLISHABLE_KEY", "").strip()
+        or os.environ.get("SUPABASE_ANON_KEY", "").strip()
+    )
+    secret_or_service = (
+        os.environ.get("SUPABASE_SECRET_KEY", "").strip()
+        or os.environ.get("SUPABASE_SERVICE_ROLE_KEY", "").strip()
+    )
     return SupabaseConfig(
         url=os.environ.get("SUPABASE_URL", "").strip().rstrip("/"),
-        anon_key=os.environ.get("SUPABASE_ANON_KEY", "").strip(),
-        service_role_key=os.environ.get("SUPABASE_SERVICE_ROLE_KEY", "").strip(),
+        anon_key=anon_or_pub,
+        service_role_key=secret_or_service,
         bucket_name=os.environ.get("SUPABASE_STORAGE_BUCKET", DEFAULT_BUCKET_NAME).strip()
         or DEFAULT_BUCKET_NAME,
         db_url=os.environ.get("SUPABASE_DB_URL", "").strip(),

@@ -76,6 +76,23 @@ export function normalizePostUrl(rawUrl: string | undefined | null): string {
 }
 
 /**
+ * Validates that an external link uses http/https only (blocks javascript:/data:/vbscript: XSS).
+ */
+export function safeExternalUrl(rawUrl: string | null | undefined): string | null {
+  const trimmed = (rawUrl ?? "").trim();
+  if (!trimmed) return null;
+  try {
+    const withProtocol = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+    const url = new URL(withProtocol);
+    if (url.protocol !== "http:" && url.protocol !== "https:") return null;
+    if (/^\s*(javascript|data|vbscript):/i.test(trimmed)) return null;
+    return url.toString();
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Infers KOL tier from explicit tier text or follower count using industry thresholds.
  */
 export function resolveKolTier(rawTier: string | undefined, followers: number | null): KolTier {
