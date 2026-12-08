@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { renderToString } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { App } from "./App";
+import { App, DashboardShell } from "./App";
 import {
   aggregateKolSummaries,
   computeCampaignOverview,
@@ -13,17 +13,56 @@ import {
   generateCampaignInsights,
 } from "./core/kpiEngine";
 import { createSampleCampaignDataset } from "./data/sampleCampaign";
+import { AccountSecurityPage } from "./pages/AccountSecurityPage";
+import { AutoScraperPage } from "./pages/AutoScraperPage";
 import { ContentPerformancePage } from "./pages/ContentPerformancePage";
 import { GuidePage } from "./pages/GuidePage";
 import { ImportDataPage } from "./pages/ImportDataPage";
 import { KolPerformancePage } from "./pages/KolPerformancePage";
 import { OverviewPage } from "./pages/OverviewPage";
 import { ReportExportPage } from "./pages/ReportExportPage";
+import type { BackendAuthSession } from "./platform/backendClient";
+
+const MOCK_SUPERADMIN_SESSION: BackendAuthSession = {
+  baseUrl: "http://127.0.0.1:8000",
+  token: "test-token",
+  email: "superadmin@kolpulse.local",
+  role: "superadmin",
+  deviceId: "dev-test-1",
+  maxDevices: 3,
+  connectedCount: 1,
+  onlineCount: 1,
+  activeDevices: [
+    {
+      device_id: "dev-test-1",
+      device_name: "Test Browser",
+      last_seen_at: "2026-12-08T00:00:00Z",
+      is_online: true,
+    },
+  ],
+};
 
 describe("UI SSR / Render Smoke Audit (Zero Runtime Exceptions)", () => {
-  it("renders root App shell cleanly in neutral empty state without brand data", () => {
+  it("gates unauthenticated root App behind LoginGate before entering dashboard", () => {
     const html = renderToString(<App />);
     expect(html).toContain("KOL Pulse");
+    expect(html).toContain("Masuk ke KOL Pulse");
+    expect(html).toContain("Login &amp; Masuk Dashboard");
+    expect(html).not.toContain("Best Performing Content");
+    expect(html).not.toContain("ROCHE");
+  });
+
+  it("renders authenticated DashboardShell cleanly in neutral empty state with Auto-Scraper & Superadmin nav", () => {
+    const html = renderToString(
+      <DashboardShell
+        session={MOCK_SUPERADMIN_SESSION}
+        onSessionUpdate={() => {}}
+        onSignedOut={() => {}}
+      />
+    );
+    expect(html).toContain("KOL Pulse");
+    expect(html).toContain("Auto-Scraper");
+    expect(html).toContain("Akun &amp; Superadmin");
     expect(html).toContain("Siap Mengolah Data Campaign KOL Anda");
     expect(html).toContain("Panduan Pemakaian");
     expect(html).not.toContain("ROCHE");
@@ -76,14 +115,38 @@ describe("UI SSR / Render Smoke Audit (Zero Runtime Exceptions)", () => {
         currentDataset={ds}
         activeFolderName="Campaign 1"
         onApplyDataset={() => {}}
-        onScrapedItems={() => ({ addedCount: 0, dedupSkipped: 0 })}
         onLoadDemo={() => {}}
         onClearData={() => {}}
         onDoneNavigate={() => {}}
+        onNavigateScraper={() => {}}
       />
     );
     expect(importHtml).toContain("Upload Data Hasil Posting KOL");
-    expect(importHtml).toContain("Python Auto-Scraper");
+    expect(importHtml).toContain("Buka Halaman Auto-Scraper");
+
+    const scraperHtml = renderToString(
+      <AutoScraperPage
+        session={MOCK_SUPERADMIN_SESSION}
+        activeFolderName="Campaign 1"
+        currentDataset={ds}
+        onScrapedItems={() => ({ addedCount: 0, dedupSkipped: 0 })}
+        onNavigateTab={() => {}}
+      />
+    );
+    expect(scraperHtml).toContain("Auto-Scraper Sosial Media");
+    expect(scraperHtml).toContain("Mode Auto-Scrape Berkala");
+
+    const accountHtml = renderToString(
+      <AccountSecurityPage
+        session={MOCK_SUPERADMIN_SESSION}
+        devices={MOCK_SUPERADMIN_SESSION.activeDevices}
+        onlyOnlineDevices={true}
+        onToggleOnlyOnline={() => {}}
+        onRefreshDevices={async () => {}}
+      />
+    );
+    expect(accountHtml).toContain("Panel Superadmin");
+    expect(accountHtml).toContain("Ganti Password Akun Saya");
 
     const exportHtml = renderToString(
       <ReportExportPage dataset={ds} overview={overview} onUpdateConfig={() => {}} />

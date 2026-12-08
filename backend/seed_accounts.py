@@ -70,6 +70,11 @@ def main() -> None:
     parser.add_argument("--pass1", default=os.environ.get("KOL_ACC1_PASSWORD", ""))
     parser.add_argument("--email2", default=os.environ.get("KOL_ACC2_EMAIL", "team2@kolpulse.local"))
     parser.add_argument("--pass2", default=os.environ.get("KOL_ACC2_PASSWORD", ""))
+    parser.add_argument(
+        "--superadmin-only",
+        action="store_true",
+        help="Only create Superadmin account so Superadmin can create Agency accounts via the UI.",
+    )
     args = parser.parse_args()
 
     pa = args.admin_pass or secrets.token_urlsafe(14)
@@ -78,6 +83,16 @@ def main() -> None:
 
     repo = get_repository()
     print(f"Target database backend: {repo.backend_name}")
+    if args.superadmin_only:
+        clean_admin = args.admin_email.strip().lower()
+        existing = repo.get_user_by_email(clean_admin)
+        if existing:
+            print(f"  [SUPERADMIN] email={clean_admin} | status=already_exists | password=(unchanged)")
+        else:
+            register_user(clean_admin, pa, role="superadmin", repo=repo)
+            print(f"  [SUPERADMIN] email={clean_admin} | status=created | password={pa}")
+        return
+
     results = seed_two_accounts(
         args.email1,
         p1,

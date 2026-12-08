@@ -37,6 +37,13 @@ export interface BackendUserSummary {
 const SESSION_STORAGE_KEY = "kol_pulse_backend_session_v1";
 const DEVICE_ID_KEY = "kol_pulse_device_id_v1";
 
+export class BackendUnauthorizedError extends Error {
+  constructor(message = "Sesi tidak valid atau sudah dicabut.") {
+    super(message);
+    this.name = "BackendUnauthorizedError";
+  }
+}
+
 export function getOrCreateDeviceId(): string {
   try {
     const existing = localStorage.getItem(DEVICE_ID_KEY);
@@ -298,8 +305,11 @@ export async function backendFetchDevices(
       headers: { Authorization: `Bearer ${session.token}` },
     }
   );
+  if (res.status === 401) {
+    throw new BackendUnauthorizedError();
+  }
   if (!res.ok) {
-    throw new Error("Sesi tidak valid.");
+    throw new Error("Gagal memeriksa perangkat aktif.");
   }
   const data = (await res.json()) as {
     max_devices: number;
@@ -325,8 +335,11 @@ export async function backendHeartbeat(session: BackendAuthSession): Promise<{
     method: "POST",
     headers: { Authorization: `Bearer ${session.token}` },
   });
+  if (res.status === 401) {
+    throw new BackendUnauthorizedError();
+  }
   if (!res.ok) {
-    throw new Error("Sesi tidak valid.");
+    throw new Error("Heartbeat gagal.");
   }
   const data = (await res.json()) as {
     max_devices: number;

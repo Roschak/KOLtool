@@ -24,10 +24,18 @@ import {
 
 const DB_NAME = "kol_pulse_db";
 const STORE_NAME = "datasets";
-const WORKSPACE_KEY = "workspace_folders_v2";
-const LEGACY_KEY = "active_campaign_v1";
-const FALLBACK_LS_KEY = "kol_pulse_workspace_v2";
 const RETENTION_DAYS = 90; // 3 months auto-cleanup
+
+function makeStorageKeys(accountScope?: string): { idbKey: string; lsKey: string } {
+  const cleanScope = (accountScope || "default")
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9@._-]+/g, "_");
+  return {
+    idbKey: `workspace_folders_v3_${cleanScope}`,
+    lsKey: `kol_pulse_workspace_v3_${cleanScope}`,
+  };
+}
 
 export interface CampaignFolder {
   id: string;
@@ -98,59 +106,47 @@ function openIndexedDb(): Promise<IDBDatabase> {
   });
 }
 
-async function persistWorkspace(ws: WorkspaceState): Promise<void> {
+async function persistWorkspace(ws: WorkspaceState, accountScope?: string): Promise<void> {
+  const { idbKey, lsKey } = makeStorageKeys(accountScope);
   try {
     const db = await openIndexedDb();
     await new Promise<void>((resolve, reject) => {
       const tx = db.transaction(STORE_NAME, "readwrite");
-      tx.objectStore(STORE_NAME).put(ws, WORKSPACE_KEY);
+      tx.objectStore(STORE_NAME).put(ws, idbKey);
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error ?? new Error("IndexedDB write failed"));
     });
     db.close();
   } catch {
     try {
-      localStorage.setItem(FALLBACK_LS_KEY, JSON.stringify(ws));
+      localStorage.setItem(lsKey, JSON.stringify(ws));
     } catch {
       // Ignore quota errors on restricted browsing modes
     }
   }
 }
 
-async function loadPersistedWorkspace(): Promise<WorkspaceState | null> {
+async function loadPersistedWorkspace(accountScope?: string): Promise<WorkspaceState | null> {
+  const { idbKey, lsKey } = makeStorageKeys(accountScope);
   try {
     const db = await openIndexedDb();
     const result = await new Promise<WorkspaceState | null>((resolve, reject) => {
       const tx = db.transaction(STORE_NAME, "readonly");
-      const req = tx.objectStore(STORE_NAME).get(WORKSPACE_KEY);
+      const req = tx.objectStore(STORE_NAME).get(idbKey);
       req.onsuccess = () => resolve((req.result as WorkspaceState | undefined) ?? null);
       req.onerror = () => reject(req.error ?? new Error("IndexedDB read failed"));
     });
-
-    if (result && Array.isArray(result.folders) && result.folders.length > 0) {
-      db.close();
-      return result;
-    }
-
-    // Migrate legacy v1 dataset if present
-    const legacy = await new Promise<CampaignDataset | null>((resolve) => {
-      const tx = db.transaction(STORE_NAME, "readonly");
-      const req = tx.objectStore(STORE_NAME).get(LEGACY_KEY);
-      req.onsuccess = () => resolve((req.result as CampaignDataset | undefined) ?? null);
-      req.onerror = () => resolve(null);
-    });
     db.close();
 
-    if (legacy && Array.isArray(legacy.deliverables)) {
-      const migrated = createFolderRecord(legacy.config.brandName || "Campaign 1", legacy);
-      return { folders: [migrated], activeFolderId: migrated.id };
+    if (result && Array.isArray(result.folders) && result.folders.length > 0) {
+      return result;
     }
   } catch {
     // Fallback to localStorage
   }
 
   try {
-    const raw = localStorage.getItem(FALLBACK_LS_KEY);
+    const raw = localStorage.getItem(lsKey);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as WorkspaceState;
     if (parsed && Array.isArray(parsed.folders) && parsed.folders.length > 0) {
@@ -170,7 +166,7 @@ export const DEFAULT_FILTERS: FilterState = {
   phase: "ALL",
 };
 
-export function useCampaignStore() {
+export function useCampaignStore(accountScope?: string) {
   const [workspace, setWorkspace] = useState<WorkspaceState>(() =>
     createDefaultWorkspace()
   );
@@ -180,7 +176,8 @@ export function useCampaignStore() {
 
   useEffect(() => {
     let cancelled = false;
-    loadPersistedWorkspace().then((stored) => {
+    setIsHydrated(false);
+    loadPersistedWorkspace(accountScope).then((stored) => {
       if (cancelled) return;
       if (stored) {
         const { active, purgedCount } = purgeExpiredFolders(stored.folders);
@@ -191,19 +188,21 @@ export function useCampaignStore() {
             : active[0]!.id;
           const next = { folders: active, activeFolderId: activeId };
           setWorkspace(next);
-          if (purgedCount > 0) void persistWorkspace(next);
+          if (purgedCount > 0) void persistWorkspace(next, accountScope);
         } else {
           const fresh = createDefaultWorkspace();
           setWorkspace(fresh);
-          void persistWorkspace(fresh);
+          void persistWorkspace(fresh, accountScope);
         }
+      } else {
+        setWorkspace(createDefaultWorkspace());
       }
       setIsHydrated(true);
     });
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [accountScope]);
 
   const activeFolder = useMemo(
     () =>
@@ -214,13 +213,16 @@ export function useCampaignStore() {
 
   const dataset = activeFolder.dataset;
 
-  const commitWorkspace = useCallback((updater: (prev: WorkspaceState) => WorkspaceState) => {
-    setWorkspace((prev) => {
-      const next = updater(prev);
-      void persistWorkspace(next);
-      return next;
-    });
-  }, []);
+  const commitWorkspace = useCallback(
+    (updater: (prev: WorkspaceState) => WorkspaceState) => {
+      setWorkspace((prev) => {
+        const next = updater(prev);
+        void persistWorkspace(next, accountScope);
+        return next;
+      });
+    },
+    [accountScope]
+  );
 
   const createFolder = useCallback(
     (name: string) => {

@@ -1,5 +1,6 @@
 import {
   AlertCircle,
+  Bot,
   CheckCircle2,
   FileSpreadsheet,
   PlayCircle,
@@ -15,20 +16,16 @@ import {
   type SheetPreview,
   type WorkbookParseResult,
 } from "../core/excelIO";
-import type { CampaignDataset, RawDeliverableInput } from "../core/types";
-import { BackendSyncPanel } from "../components/BackendSyncPanel";
+import type { CampaignDataset } from "../core/types";
 
 interface ImportDataPageProps {
   currentDataset: CampaignDataset;
   activeFolderName: string;
   onApplyDataset: (dataset: CampaignDataset) => void;
-  onScrapedItems: (
-    items: RawDeliverableInput[],
-    sourceLabel: string
-  ) => { addedCount: number; dedupSkipped: number };
   onLoadDemo: () => void;
   onClearData: () => void;
   onDoneNavigate: () => void;
+  onNavigateScraper?: () => void;
 }
 
 const MAPPING_FIELDS: Array<{ field: MappingField; label: string; required?: boolean }> = [
@@ -56,10 +53,10 @@ export function ImportDataPage({
   currentDataset,
   activeFolderName,
   onApplyDataset,
-  onScrapedItems,
   onLoadDemo,
   onClearData,
   onDoneNavigate,
+  onNavigateScraper,
 }: ImportDataPageProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [isDragging, setIsDragging] = useState(false);
@@ -378,10 +375,32 @@ export function ImportDataPage({
         </div>
       </section>
 
-      <BackendSyncPanel
-        activeFolderName={activeFolderName}
-        onScrapedItems={onScrapedItems}
-      />
+      <section className="flex flex-col gap-3 rounded-xl border border-slate-200 bg-white p-5 sm:flex-row sm:items-center sm:justify-between">
+        <div className="flex items-start gap-3">
+          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-slate-900 text-sky-400">
+            <Bot className="h-5 w-5" />
+          </div>
+          <div>
+            <h3 className="text-sm font-semibold text-slate-900">
+              Butuh Auto-Scraper Langsung dari Link TikTok / Instagram?
+            </h3>
+            <p className="text-xs text-slate-500">
+              Gunakan halaman khusus <strong>Auto-Scraper</strong> untuk mengambil data real Views,
+              Likes, Comments, Shares, Saves & Followers ke folder{" "}
+              <strong>{activeFolderName}</strong>.
+            </p>
+          </div>
+        </div>
+        {onNavigateScraper && (
+          <button
+            type="button"
+            onClick={onNavigateScraper}
+            className="min-h-[40px] shrink-0 rounded-lg bg-slate-900 px-4 text-xs font-semibold text-white hover:bg-slate-800"
+          >
+            Buka Halaman Auto-Scraper →
+          </button>
+        )}
+      </section>
     </div>
   );
 }

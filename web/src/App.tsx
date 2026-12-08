@@ -1,22 +1,38 @@
 import {
   BarChart3,
   BookOpen,
+  Bot,
   Download,
   FileSpreadsheet,
   LayoutDashboard,
   Layers,
+  LogOut,
+  ShieldCheck,
   Upload,
   Users,
 } from "lucide-react";
-import { lazy, Suspense, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useState } from "react";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { FilterBar } from "./components/FilterBar";
 import { FolderBar } from "./components/FolderBar";
+import { LoginGate } from "./components/LoginGate";
 import { OverviewPage } from "./pages/OverviewPage";
 import { KolPerformancePage } from "./pages/KolPerformancePage";
 import { ContentPerformancePage } from "./pages/ContentPerformancePage";
+import { AutoScraperPage } from "./pages/AutoScraperPage";
+import { AccountSecurityPage } from "./pages/AccountSecurityPage";
 import { ReportExportPage } from "./pages/ReportExportPage";
 import { GuidePage } from "./pages/GuidePage";
+import {
+  BackendUnauthorizedError,
+  backendFetchDevices,
+  backendHeartbeat,
+  backendLogout,
+  loadSavedBackendSession,
+  saveBackendSession,
+  type BackendAuthSession,
+  type BackendDeviceInfo,
+} from "./platform/backendClient";
 import { detectRuntimePlatform, triggerFileDownload } from "./platform/capabilities";
 import { useCampaignStore } from "./store/campaignStore";
 
@@ -24,10 +40,18 @@ const ImportDataPage = lazy(() =>
   import("./pages/ImportDataPage").then((m) => ({ default: m.ImportDataPage }))
 );
 
-type TabId = "overview" | "kols" | "content" | "import" | "export" | "guide";
+export type TabId =
+  | "overview"
+  | "kols"
+  | "content"
+  | "scraper"
+  | "import"
+  | "export"
+  | "account"
+  | "guide";
 
 const BOTTOM_NAV_ITEMS: Array<{
-  id: Exclude<TabId, "guide">;
+  id: Exclude<TabId, "guide" | "account">;
   label: string;
   shortLabel: string;
   icon: typeof LayoutDashboard;
@@ -35,23 +59,92 @@ const BOTTOM_NAV_ITEMS: Array<{
   { id: "overview", label: "Overview", shortLabel: "Overview", icon: LayoutDashboard },
   { id: "kols", label: "KOL Performance", shortLabel: "KOL", icon: Users },
   { id: "content", label: "Content", shortLabel: "Konten", icon: Layers },
+  { id: "scraper", label: "Auto-Scraper", shortLabel: "Scraper", icon: Bot },
   { id: "import", label: "Import Data", shortLabel: "Import", icon: Upload },
   { id: "export", label: "KPI & Export", shortLabel: "Report", icon: FileSpreadsheet },
 ];
 
-const SIDEBAR_NAV_ITEMS: Array<{
-  id: TabId;
-  label: string;
-  icon: typeof LayoutDashboard;
-}> = [
-  ...BOTTOM_NAV_ITEMS,
-  { id: "guide", label: "Panduan Pemakaian", icon: BookOpen },
-];
+interface DashboardShellProps {
+  session: BackendAuthSession;
+  onSessionUpdate: (next: BackendAuthSession) => void;
+  onSignedOut: (notice?: string) => void;
+}
 
-function DashboardShell() {
+export function DashboardShell({
+  session,
+  onSessionUpdate,
+  onSignedOut,
+}: DashboardShellProps) {
   const [activeTab, setActiveTab] = useState<TabId>("overview");
   const [runtimePlatform] = useState(() => detectRuntimePlatform());
-  const store = useCampaignStore();
+  const [onlyOnlineDevices, setOnlyOnlineDevices] = useState(true);
+  const [devices, setDevices] = useState<BackendDeviceInfo[]>(() => session.activeDevices ?? []);
+  const store = useCampaignStore(session.email);
+
+  const refreshDevices = useCallback(
+    async (onlineOnlyVal = onlyOnlineDevices) => {
+      try {
+        const info = await backendFetchDevices(session, onlineOnlyVal);
+        setDevices(info.devices);
+        const updated: BackendAuthSession = {
+          ...session,
+          maxDevices: info.maxDevices,
+          connectedCount: info.connectedCount,
+          onlineCount: info.onlineCount,
+          activeDevices: info.devices,
+        };
+        onSessionUpdate(updated);
+        saveBackendSession(updated);
+      } catch (err) {
+        if (err instanceof BackendUnauthorizedError) {
+          saveBackendSession(null);
+          onSignedOut("Sesi Anda sudah berakhir atau dicabut. Silakan login kembali.");
+        }
+      }
+    },
+    [session, onlyOnlineDevices, onSessionUpdate, onSignedOut]
+  );
+
+  useEffect(() => {
+    let cancelled = false;
+    void refreshDevices(onlyOnlineDevices);
+
+    const timer = window.setInterval(() => {
+      if (cancelled) return;
+      void backendHeartbeat(session)
+        .then((info) => {
+          if (cancelled) return;
+          setDevices(
+            onlyOnlineDevices ? info.devices.filter((d) => d.is_online !== false) : info.devices
+          );
+          const updated: BackendAuthSession = {
+            ...session,
+            maxDevices: info.maxDevices,
+            connectedCount: info.connectedCount,
+            onlineCount: info.onlineCount,
+            activeDevices: info.devices,
+          };
+          onSessionUpdate(updated);
+          saveBackendSession(updated);
+        })
+        .catch((err) => {
+          if (!cancelled && err instanceof BackendUnauthorizedError) {
+            saveBackendSession(null);
+            onSignedOut("Sesi Anda sudah berakhir atau dicabut. Silakan login kembali.");
+          }
+        });
+    }, 60_000);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [session.token, onlyOnlineDevices]);
+
+  const handleLogout = async () => {
+    await backendLogout(session);
+    onSignedOut();
+  };
 
   const handleQuickExport = async () => {
     const { exportFinalReportXlsxBlob } = await import("./core/excelIO");
@@ -59,6 +152,16 @@ function DashboardShell() {
     const safeName = store.dataset.config.projectCode.replace(/[^a-zA-Z0-9_-]+/g, "_");
     triggerFileDownload(blob, `${safeName}_Final_Report.xlsx`);
   };
+
+  const sidebarItems: Array<{ id: TabId; label: string; icon: typeof LayoutDashboard }> = [
+    ...BOTTOM_NAV_ITEMS,
+    {
+      id: "account",
+      label: session.role === "superadmin" ? "Akun & Superadmin" : "Akun & Device",
+      icon: ShieldCheck,
+    },
+    { id: "guide", label: "Panduan Pemakaian", icon: BookOpen },
+  ];
 
   const showGlobalFilters =
     store.dataset.deliverables.length > 0 &&
@@ -75,12 +178,12 @@ function DashboardShell() {
           </div>
           <div className="min-w-0">
             <p className="truncate text-sm font-bold tracking-tight text-slate-900">KOL Pulse</p>
-            <p className="truncate text-[11px] text-slate-500">Analytics & Reporting</p>
+            <p className="truncate text-[11px] text-slate-500">Analytics & Auto-Scraper</p>
           </div>
         </div>
 
         <nav aria-label="Navigasi Utama" className="flex-1 space-y-1 p-3">
-          {SIDEBAR_NAV_ITEMS.map((item) => {
+          {sidebarItems.map((item) => {
             const Icon = item.icon;
             const active = activeTab === item.id;
             return (
@@ -88,33 +191,43 @@ function DashboardShell() {
                 key={item.id}
                 type="button"
                 onClick={() => setActiveTab(item.id)}
-                className={`flex min-h-[44px] w-full items-center gap-3 rounded-lg px-3 text-sm font-medium transition-colors ${
+                className={`flex min-h-[42px] w-full items-center gap-3 rounded-lg px-3 text-sm font-medium transition-colors ${
                   active
                     ? "bg-slate-900 text-white"
                     : "text-slate-600 hover:bg-slate-100 hover:text-slate-900"
                 }`}
               >
                 <Icon className="h-4 w-4 shrink-0" />
-                <span>{item.label}</span>
+                <span className="truncate">{item.label}</span>
               </button>
             );
           })}
         </nav>
 
-        <div className="border-t border-slate-200 p-4 text-xs">
-          <p className="font-semibold text-slate-800">{store.dataset.config.brandName}</p>
-          <p className="mt-0.5 truncate text-slate-500">
-            {store.dataset.config.subCategory} · {store.dataset.config.gridMonth}
-          </p>
-          <div className="mt-2 inline-flex items-center rounded bg-slate-100 px-2 py-0.5 text-[10px] font-medium uppercase tracking-wide text-slate-600">
-            Mode: {runtimePlatform}
+        <div className="space-y-2 border-t border-slate-200 p-4 text-xs">
+          <div className="flex items-center justify-between gap-2">
+            <span className="truncate font-semibold text-slate-800">{session.email}</span>
+            <span className="shrink-0 rounded bg-indigo-100 px-1.5 py-0.5 text-[10px] font-bold uppercase text-indigo-800">
+              {session.role}
+            </span>
           </div>
+          <p className="text-[11px] text-slate-500">
+            {session.connectedCount}/{session.maxDevices} device · {session.onlineCount} online ·{" "}
+            {runtimePlatform}
+          </p>
+          <button
+            type="button"
+            onClick={() => void handleLogout()}
+            className="inline-flex min-h-[34px] w-full items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+          >
+            <LogOut className="h-3.5 w-3.5" />
+            Logout Device
+          </button>
         </div>
       </aside>
 
       {/* Main Content Area */}
       <div className="flex min-w-0 flex-1 flex-col">
-        {/* Sticky Top Header (Safe-Area Ready for iOS Notch / Dynamic Island) */}
         <header className="safe-pt sticky top-0 z-30 border-b border-slate-200 bg-white/95 px-4 pb-3 backdrop-blur-sm lg:px-6 lg:py-3">
           <div className="mx-auto flex max-w-7xl items-center justify-between gap-3">
             <div className="min-w-0">
@@ -132,39 +245,51 @@ function DashboardShell() {
                 </span>
               </div>
               <p className="truncate text-xs text-slate-500">
-                Sumber: {store.dataset.sourceFileName}
+                Sumber: {store.dataset.sourceFileName} · Akun: {session.email} ({session.role})
               </p>
             </div>
 
             <div className="no-print flex items-center gap-2">
               <button
                 type="button"
-                onClick={() => setActiveTab("guide")}
-                aria-label="Panduan Pemakaian"
-                className={`inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium lg:hidden ${
-                  activeTab === "guide"
+                onClick={() => setActiveTab("account")}
+                aria-label="Akun & Superadmin"
+                className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium lg:hidden ${
+                  activeTab === "account"
                     ? "border-slate-900 bg-slate-900 text-white"
                     : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
                 }`}
               >
-                <BookOpen className="h-3.5 w-3.5" />
-                <span className="hidden sm:inline">Panduan</span>
+                <ShieldCheck className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">Akun</span>
               </button>
               <button
                 type="button"
-                onClick={() => setActiveTab("import")}
-                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                onClick={() => setActiveTab("scraper")}
+                className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border px-3 text-xs font-medium ${
+                  activeTab === "scraper"
+                    ? "border-sky-700 bg-sky-700 text-white"
+                    : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+                }`}
               >
-                <Upload className="h-3.5 w-3.5" />
-                <span className="hidden sm:inline">Upload Excel/CSV</span>
+                <Bot className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">Auto-Scraper</span>
               </button>
               <button
                 type="button"
                 onClick={() => void handleQuickExport()}
-                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-slate-900 px-3 text-xs font-semibold text-white hover:bg-slate-800"
+                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-slate-900 px-3 text-xs font-semibold text-white hover:bg-slate-800"
               >
                 <Download className="h-3.5 w-3.5" />
                 <span className="hidden sm:inline">Export XLSX</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleLogout()}
+                aria-label="Logout"
+                className="inline-flex min-h-[38px] items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-700 hover:bg-slate-50 lg:hidden"
+              >
+                <LogOut className="h-3.5 w-3.5" />
               </button>
             </div>
           </div>
@@ -224,6 +349,16 @@ function DashboardShell() {
             />
           )}
 
+          {activeTab === "scraper" && (
+            <AutoScraperPage
+              session={session}
+              activeFolderName={store.activeFolder.name}
+              currentDataset={store.dataset}
+              onScrapedItems={store.appendScrapedDeliverables}
+              onNavigateTab={(t) => setActiveTab(t)}
+            />
+          )}
+
           {activeTab === "import" && (
             <Suspense
               fallback={
@@ -236,10 +371,10 @@ function DashboardShell() {
                 currentDataset={store.dataset}
                 activeFolderName={store.activeFolder.name}
                 onApplyDataset={store.setDataset}
-                onScrapedItems={store.appendScrapedDeliverables}
                 onLoadDemo={store.resetToSample}
                 onClearData={store.clearDataset}
                 onDoneNavigate={() => setActiveTab("overview")}
+                onNavigateScraper={() => setActiveTab("scraper")}
               />
             </Suspense>
           )}
@@ -252,16 +387,29 @@ function DashboardShell() {
             />
           )}
 
+          {activeTab === "account" && (
+            <AccountSecurityPage
+              session={session}
+              devices={devices}
+              onlyOnlineDevices={onlyOnlineDevices}
+              onToggleOnlyOnline={(val) => {
+                setOnlyOnlineDevices(val);
+                void refreshDevices(val);
+              }}
+              onRefreshDevices={() => refreshDevices(onlyOnlineDevices)}
+            />
+          )}
+
           {activeTab === "guide" && <GuidePage onNavigate={setActiveTab} />}
         </main>
       </div>
 
-      {/* Mobile & iOS Bottom Tab Bar (Safe-Area Bottom Ready) */}
+      {/* Mobile & iOS Bottom Tab Bar */}
       <nav
         aria-label="Navigasi Mobile"
         className="no-print safe-pb fixed inset-x-0 bottom-0 z-40 border-t border-slate-200 bg-white/95 backdrop-blur-md lg:hidden"
       >
-        <div className="grid grid-cols-5">
+        <div className="grid grid-cols-6">
           {BOTTOM_NAV_ITEMS.map((item) => {
             const Icon = item.icon;
             const active = activeTab === item.id;
@@ -270,11 +418,11 @@ function DashboardShell() {
                 key={item.id}
                 type="button"
                 onClick={() => setActiveTab(item.id)}
-                className={`flex min-h-[52px] flex-col items-center justify-center gap-0.5 px-1 py-1.5 text-[11px] font-medium transition-colors ${
+                className={`flex min-h-[52px] flex-col items-center justify-center gap-0.5 px-1 py-1.5 text-[10px] font-medium transition-colors ${
                   active ? "text-slate-900" : "text-slate-400 hover:text-slate-700"
                 }`}
               >
-                <Icon className={`h-5 w-5 ${active ? "stroke-[2.2]" : "stroke-[1.75]"}`} />
+                <Icon className={`h-4 w-4 ${active ? "stroke-[2.2]" : "stroke-[1.75]"}`} />
                 <span>{item.shortLabel}</span>
               </button>
             );
@@ -286,9 +434,31 @@ function DashboardShell() {
 }
 
 export function App() {
+  const [session, setSession] = useState<BackendAuthSession | null>(() =>
+    loadSavedBackendSession()
+  );
+  const [authNotice, setAuthNotice] = useState<string | null>(null);
+
   return (
     <ErrorBoundary>
-      <DashboardShell />
+      {!session ? (
+        <LoginGate
+          initialNotice={authNotice}
+          onAuthenticated={(nextSession) => {
+            setAuthNotice(null);
+            setSession(nextSession);
+          }}
+        />
+      ) : (
+        <DashboardShell
+          session={session}
+          onSessionUpdate={setSession}
+          onSignedOut={(notice) => {
+            setAuthNotice(notice ?? null);
+            setSession(null);
+          }}
+        />
+      )}
     </ErrorBoundary>
   );
 }
