@@ -50,6 +50,8 @@ describe("UI SSR / Render Smoke Audit (Zero Runtime Exceptions)", () => {
     expect(html).toContain("Login &amp; Masuk Dashboard");
     expect(html).not.toContain("Best Performing Content");
     expect(html).not.toContain("ROCHE");
+    expect(html).not.toContain("kolpulse.local");
+    expect(html).not.toContain("superadmin@");
   });
 
   it("renders authenticated DashboardShell cleanly in neutral empty state with Auto-Scraper & Superadmin nav", () => {

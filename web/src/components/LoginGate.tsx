@@ -153,14 +153,14 @@ export function LoginGate({ initialNotice, onAuthenticated }: LoginGateProps) {
           </div>
 
           <label className="block text-xs">
-            <span className="font-medium text-slate-700">Email Akun (Superadmin / Agency)</span>
+            <span className="font-medium text-slate-700">Email</span>
             <input
               type="email"
               required
-              autoComplete="username"
+              autoComplete="email"
               value={email}
               onChange={(e) => setEmail(e.target.value)}
-              placeholder="superadmin@kolpulse.local"
+              placeholder="nama@perusahaan.com"
               className="mt-1 min-h-[42px] w-full rounded-lg border border-slate-200 bg-slate-50 px-3 text-xs text-slate-900 focus:border-slate-900 focus:bg-white focus:outline-none"
             />
           </label>
