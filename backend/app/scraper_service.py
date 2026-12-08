@@ -250,45 +250,178 @@ def parse_tiktok_rehydration_html(html: str, url: str) -> ScrapedMetricResult:
     )
 
 
+def parse_instagram_web_json(payload: dict[str, Any], url: str) -> ScrapedMetricResult | None:
+    """
+    Parses Instagram web JSON payloads following postaddictme/instagram-php-scraper
+    structures (?__a=1&__d=dis / graphql.shortcode_media / v1 items[0]).
+    """
+    norm_url = normalize_post_url(url)
+    now_utc = utc_iso()
+    deliverable_type = "IG Reels" if "/reel/" in norm_url.lower() else "IG Post"
+
+    node = (
+        payload.get("graphql", {}).get("shortcode_media")
+        or payload.get("data", {}).get("xdt_shortcode_media")
+        or ((payload.get("items") or [None])[0] if isinstance(payload.get("items"), list) else None)
+    )
+    if not isinstance(node, dict) or not node:
+        return None
+
+    owner = node.get("owner") if isinstance(node.get("owner"), dict) else node.get("user")
+    if not isinstance(owner, dict):
+        owner = {}
+
+    username = str(owner.get("username") or "ig_creator").strip().lstrip("@")
+    canonical = str(owner.get("full_name") or username).strip()
+    followers = _to_int_or_none(
+        (owner.get("edge_followed_by") or {}).get("count")
+        if isinstance(owner.get("edge_followed_by"), dict)
+        else owner.get("follower_count")
+    )
+
+    is_video = bool(node.get("is_video") or node.get("media_type") == 2 or "/reel/" in norm_url.lower())
+    views = _to_int_or_none(
+        node.get("play_count") or node.get("video_play_count") or node.get("video_view_count")
+    )
+    likes_disabled = bool(node.get("like_and_view_counts_disabled"))
+    raw_likes = (
+        node.get("like_count")
+        if "like_count" in node
+        else (
+            (node.get("edge_media_preview_like") or {}).get("count")
+            if isinstance(node.get("edge_media_preview_like"), dict)
+            else None
+        )
+    )
+    likes = None if likes_disabled else _to_int_or_none(raw_likes)
+
+    raw_comments = (
+        node.get("comment_count")
+        if "comment_count" in node
+        else (
+            (node.get("edge_media_to_parent_comment") or {}).get("count")
+            if isinstance(node.get("edge_media_to_parent_comment"), dict)
+            else (
+                (node.get("edge_media_to_comment") or {}).get("count")
+                if isinstance(node.get("edge_media_to_comment"), dict)
+                else None
+            )
+        )
+    )
+    comments = _to_int_or_none(raw_comments)
+    shares = _to_int_or_none(node.get("reshare_count"))
+
+    ts = _to_int_or_none(node.get("taken_at") or node.get("taken_at_timestamp"))
+    post_date = (
+        datetime.fromtimestamp(ts, tz=timezone.utc).strftime("%Y-%m-%d")
+        if ts
+        else None
+    )
+
+    hidden_likes = likes is None or likes_disabled
+    if hidden_likes:
+        status = "hidden_metrics"
+        remarks = "Likes disembunyikan (hidden) oleh pemilik akun; gunakan IG Graph API (izin kreator) atau Verifikasi Manual."
+    elif (is_video and views is None) or shares is None:
+        status = "partial"
+        remarks = "Data publik Instagram terbaca via Web JSON (shares/saves hanya tersedia via IG Graph API / Insight Kreator)."
+    else:
+        status = "complete"
+        remarks = ""
+
+    return ScrapedMetricResult(
+        username=username,
+        kol_canonical_name=canonical,
+        platform="Instagram",
+        deliverable_type=deliverable_type,
+        link_post=url,
+        normalized_url=norm_url,
+        followers=followers,
+        actual_views=views,
+        likes=likes,
+        comments=comments,
+        shares=shares,
+        saves=None,
+        post_date=post_date,
+        metrics_status=status,
+        metric_source="Instagram Web JSON (__a=1)",
+        remarks=remarks,
+        last_updated_utc=now_utc,
+    )
+
+
 def parse_instagram_embed_html(html: str, url: str) -> ScrapedMetricResult:
     norm_url = normalize_post_url(url)
     now_utc = utc_iso()
     deliverable_type = "IG Reels" if "/reel/" in norm_url.lower() else "IG Post"
 
-    user_match = re.search(r'"username":"([^"]+)"', html) or re.search(
-        r"class=\"UsernameText\"[^>]*>([^<]+)<", html
+    ctx_username: str | None = None
+    ctx_likes: int | None = None
+    ctx_comments: int | None = None
+    ctx_views: int | None = None
+    ctx_match = re.search(r'"contextJSON"\s*:\s*"((?:\\.|[^"\\])*)"', html)
+    if ctx_match:
+        try:
+            ctx_raw = json.loads(f'"{ctx_match.group(1)}"')
+            ctx_obj = json.loads(ctx_raw)
+            inner = ctx_obj.get("context", {}) if isinstance(ctx_obj, dict) else {}
+            if isinstance(inner, dict):
+                if inner.get("owner_username"):
+                    ctx_username = str(inner["owner_username"]).strip().lstrip("@")
+                ctx_likes = _to_int_or_none(inner.get("likes_count"))
+                ctx_comments = _to_int_or_none(inner.get("comments_count"))
+                ctx_views = _to_int_or_none(inner.get("video_views_count"))
+        except Exception:
+            pass
+
+    og_match = re.search(
+        r'property="og:description"\s+content="([^"]+)"', html, re.I
     )
-    username = user_match.group(1).strip().lstrip("@") if user_match else "ig_creator"
+    og_text = og_match.group(1) if og_match else ""
+    search_blob = f"{html}\n{og_text}"
 
-    likes: int | None = None
-    comments: int | None = None
-
-    like_match = (
-        re.search(r"(\d[\d,\.]*[KM]?)\s+(?:likes?|suka)\b", html, re.I)
-        or re.search(r'"like_count"\s*:\s*(\d+)', html)
-        or re.search(r'"edge_media_preview_like"\s*:\s*\{\s*"count"\s*:\s*(\d+)', html)
+    user_match = (
+        re.search(r'"username":"([^"]+)"', search_blob)
+        or re.search(r'class="UsernameText"[^>]*>([^<]+)<', search_blob)
+        or re.search(r"-\s*([A-Za-z0-9._]+)\s+on\s+[A-Z][a-z]+\s+\d{1,2},\s+\d{4}", og_text)
     )
-    if like_match:
-        raw_like = like_match.group(1)
-        likes = int(raw_like) if raw_like.isdigit() else _parse_compact_text_count(raw_like)
-
-    comment_match = (
-        re.search(r"(\d[\d,\.]*[KM]?)\s+(?:comments?|komentar)\b", html, re.I)
-        or re.search(r'"comment_count"\s*:\s*(\d+)', html)
-        or re.search(r'"edge_media_to_comment"\s*:\s*\{\s*"count"\s*:\s*(\d+)', html)
+    username = (
+        ctx_username
+        or (user_match.group(1).strip().lstrip("@") if user_match else "ig_creator")
     )
-    if comment_match:
-        raw_comm = comment_match.group(1)
-        comments = int(raw_comm) if raw_comm.isdigit() else _parse_compact_text_count(raw_comm)
 
-    # Instagram embed never verifies views, shares, saves, or followers publicly
+    likes: int | None = ctx_likes
+    comments: int | None = ctx_comments
+    views: int | None = ctx_views
+
+    if likes is None:
+        like_match = (
+            re.search(r"(\d[\d,\.]*[KM]?)\s+(?:likes?|suka)\b", search_blob, re.I)
+            or re.search(r'"like_count"\s*:\s*(\d+)', search_blob)
+            or re.search(r'"edge_media_preview_like"\s*:\s*\{\s*"count"\s*:\s*(\d+)', search_blob)
+        )
+        if like_match:
+            raw_like = like_match.group(1)
+            likes = int(raw_like) if raw_like.isdigit() else _parse_compact_text_count(raw_like)
+
+    if comments is None:
+        comment_match = (
+            re.search(r"(\d[\d,\.]*[KM]?)\s+(?:comments?|komentar)\b", search_blob, re.I)
+            or re.search(r'"comment_count"\s*:\s*(\d+)', search_blob)
+            or re.search(r'"edge_media_to_comment"\s*:\s*\{\s*"count"\s*:\s*(\d+)', search_blob)
+        )
+        if comment_match:
+            raw_comm = comment_match.group(1)
+            comments = int(raw_comm) if raw_comm.isdigit() else _parse_compact_text_count(raw_comm)
+
+    # Instagram embed never verifies shares, saves, or followers publicly
     hidden_likes = likes is None
     remark_parts = [
-        "Instagram public embed tidak mengekspos views, shares, saves, atau followers."
+        "Instagram public embed tidak mengekspos shares, saves, atau followers."
     ]
     if hidden_likes:
         remark_parts.append(
-            "Likes tampak disembunyikan (hidden) oleh pemilik akun; gunakan Instagram Graph API (izin kreator) atau Verifikasi Manual."
+            "Likes tampak disembunyikan (hidden) atau dibatasi Meta; gunakan IG Graph API (izin kreator), Apify Token, atau Verifikasi Manual."
         )
 
     return ScrapedMetricResult(
@@ -299,7 +432,7 @@ def parse_instagram_embed_html(html: str, url: str) -> ScrapedMetricResult:
         link_post=url,
         normalized_url=norm_url,
         followers=None,
-        actual_views=None,
+        actual_views=views,
         likes=likes,
         comments=comments,
         shares=None,
@@ -619,7 +752,8 @@ async def scrape_single_url(
             )
 
     if platform == "Instagram":
-        if not re.search(r"/(?:reel|reels|p|tv)/[A-Za-z0-9_-]+", urlparse(norm_url).path, re.I):
+        code_match = re.search(r"/(?:reel|reels|p|tv)/([A-Za-z0-9_-]+)", urlparse(norm_url).path, re.I)
+        if not code_match:
             return ScrapedMetricResult(
                 username="ig_creator",
                 kol_canonical_name="ig_creator",
@@ -640,6 +774,8 @@ async def scrape_single_url(
                 last_updated_utc=now_utc,
             )
 
+        shortcode = code_match.group(1)
+
         if ig_access_token and ig_media_id:
             try:
                 return await fetch_instagram_graph_api(client, url, ig_media_id, ig_access_token)
@@ -654,11 +790,41 @@ async def scrape_single_url(
             except Exception:
                 pass
 
-        embed_url = f"{norm_url}/embed/captioned/"
+        # Waterfall inspired by postaddictme/instagram-php-scraper (?__a=1&__d=dis -> embed -> HTML meta)
+        json_url = f"https://www.instagram.com/p/{shortcode}/?__a=1&__d=dis"
+        ig_rate_limited = False
         try:
-            resp = await client.get(embed_url, headers=REQUEST_HEADERS, follow_redirects=True, timeout=20.0)
-            if resp.status_code < 400:
-                return parse_instagram_embed_html(resp.text, url)
+            resp_json = await client.get(
+                json_url,
+                headers={**REQUEST_HEADERS, "X-IG-App-ID": "936619743392459"},
+                follow_redirects=False,
+                timeout=15.0,
+            )
+            if resp_json.status_code == 429:
+                ig_rate_limited = True
+            elif resp_json.status_code == 200 and "json" in resp_json.headers.get("content-type", ""):
+                parsed_json = parse_instagram_web_json(resp_json.json(), url)
+                if parsed_json is not None:
+                    return parsed_json
+        except Exception:
+            pass
+
+        embed_url = f"https://www.instagram.com/p/{shortcode}/embed/captioned/"
+        try:
+            resp_embed = await client.get(
+                embed_url, headers=REQUEST_HEADERS, follow_redirects=True, timeout=20.0
+            )
+            if resp_embed.status_code == 429:
+                ig_rate_limited = True
+            elif resp_embed.status_code < 400:
+                parsed_embed = parse_instagram_embed_html(resp_embed.text, url)
+                if (
+                    parsed_embed.likes is not None
+                    or parsed_embed.comments is not None
+                    or parsed_embed.actual_views is not None
+                    or parsed_embed.username != "ig_creator"
+                ):
+                    return parsed_embed
         except Exception:
             pass
 
@@ -677,8 +843,12 @@ async def scrape_single_url(
             saves=None,
             post_date=None,
             metrics_status="unavailable",
-            metric_source="Instagram public embed",
-            remarks="Meta membatasi akses publik pada post ini. Gunakan Instagram Graph API (token kreator), Apify Token, atau Verifikasi Manual.",
+            metric_source="Instagram Web/Embed (429/Login Gate)" if ig_rate_limited else "Instagram public embed",
+            remarks=(
+                "Meta membatasi akses publik anonim (HTTP 429 / Login Wall pada endpoint __a=1 & embed). Masukkan Apify API Token, IG Graph API Token kreator, atau Verifikasi Manual."
+                if ig_rate_limited
+                else "Meta tidak menampilkan data publik pada post ini tanpa login. Gunakan Apify API Token, IG Graph API Token kreator, atau Verifikasi Manual."
+            ),
             last_updated_utc=now_utc,
         )
 

@@ -18,6 +18,7 @@ from app.repository import SupabaseRestRepository, get_repository
 from app.scraper_service import (
     normalize_post_url,
     parse_instagram_embed_html,
+    parse_instagram_web_json,
     parse_tiktok_rehydration_html,
     scrape_batch,
 )
@@ -832,3 +833,45 @@ def test_scraper_rejects_feed_urls_and_parses_ig_json_and_indonesian() -> None:
     assert parsed.likes == 1847
     assert parsed.comments == 63
     assert parsed.metrics_status == "partial"
+
+    # Ported postaddictme/instagram-php-scraper GraphQL & v1 __a=1 JSON payload
+    gql_payload = {
+        "graphql": {
+            "shortcode_media": {
+                "is_video": True,
+                "video_view_count": 48921,
+                "like_and_view_counts_disabled": False,
+                "edge_media_preview_like": {"count": 1523},
+                "edge_media_to_parent_comment": {"count": 47},
+                "taken_at_timestamp": 1765000000,
+                "owner": {
+                    "username": "nadia_beauty",
+                    "full_name": "Nadia Putri",
+                    "edge_followed_by": {"count": 124500},
+                },
+            }
+        }
+    }
+    res_gql = parse_instagram_web_json(gql_payload, "https://www.instagram.com/reel/C9RealCode/")
+    assert res_gql is not None
+    assert res_gql.username == "nadia_beauty"
+    assert res_gql.kol_canonical_name == "Nadia Putri"
+    assert res_gql.followers == 124500
+    assert res_gql.actual_views == 48921
+    assert res_gql.likes == 1523
+    assert res_gql.comments == 47
+    assert res_gql.metrics_status == "partial"
+
+    # When IG owner hides likes (`like_and_view_counts_disabled: true`), preserve None!
+    gql_hidden = {
+        "graphql": {
+            "shortcode_media": {
+                **gql_payload["graphql"]["shortcode_media"],
+                "like_and_view_counts_disabled": True,
+            }
+        }
+    }
+    res_hidden = parse_instagram_web_json(gql_hidden, "https://www.instagram.com/reel/C9HiddenCode/")
+    assert res_hidden is not None
+    assert res_hidden.likes is None
+    assert res_hidden.metrics_status == "hidden_metrics"
