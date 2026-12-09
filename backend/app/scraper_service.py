@@ -19,7 +19,9 @@ from .db import utc_iso, utc_now
 BLOCKED_HOSTS = {"localhost", "metadata.google.internal"}
 _SCRAPE_CACHE: dict[str, tuple[float, "ScrapedMetricResult"]] = {}
 _DISCOVERY_CACHE: dict[str, tuple[float, list["ScrapedMetricResult"]]] = {}
+_FOLLOWER_CACHE: dict[tuple[str, str], tuple[float, int]] = {}
 _APIFY_DAILY_USAGE: dict[str, int] = {}
+FOLLOWER_CACHE_TTL_SECONDS = 24 * 3600
 
 
 def get_effective_apify_token(explicit_token: str | None = None) -> str:
@@ -71,6 +73,7 @@ def _reserve_apify_budget(requested: int) -> int:
 def reset_scraper_runtime_state() -> None:
     _SCRAPE_CACHE.clear()
     _DISCOVERY_CACHE.clear()
+    _FOLLOWER_CACHE.clear()
     _APIFY_DAILY_USAGE.clear()
 
 
@@ -939,8 +942,40 @@ async def _try_free_single_url(
             )
 
     if platform == "Instagram":
+        path_clean = urlparse(norm_url).path.strip("/")
         code_match = re.search(r"/(?:reel|reels|p|tv)/([A-Za-z0-9_-]+)", urlparse(norm_url).path, re.I)
         if not code_match:
+            # Check if this is an Instagram creator profile URL (e.g. instagram.com/suwongsofamily)
+            reserved_ig = {"", "reel", "reels", "p", "tv", "explore", "accounts", "stories", "direct"}
+            first_seg = path_clean.split("/")[0].lower() if path_clean else ""
+            if (
+                first_seg
+                and first_seg not in reserved_ig
+                and "/" not in path_clean
+                and re.match(r"^[A-Za-z0-9._]{2,40}$", first_seg)
+            ):
+                return (
+                    ScrapedMetricResult(
+                        username=first_seg,
+                        kol_canonical_name=first_seg,
+                        platform="Instagram",
+                        deliverable_type="IG Profile",
+                        link_post=url,
+                        normalized_url=norm_url,
+                        followers=None,
+                        actual_views=None,
+                        likes=None,
+                        comments=None,
+                        shares=None,
+                        saves=None,
+                        post_date=None,
+                        metrics_status="unavailable",
+                        metric_source="Instagram Profile URL",
+                        remarks="Profil Instagram terdeteksi — akan diambil via Apify Instagram Profile Scraper jika token aktif.",
+                        last_updated_utc=now_utc,
+                    ),
+                    url,
+                )
             return (
                 ScrapedMetricResult(
                     username="ig_creator",
@@ -958,7 +993,7 @@ async def _try_free_single_url(
                     post_date=None,
                     metrics_status="unavailable",
                     metric_source="URL Check (Bukan Link Post/Reel)",
-                    remarks="URL ini mengarah ke beranda/feed/profil Instagram, bukan link postingan spesifik (/reel/KODE atau /p/KODE).",
+                    remarks="URL ini mengarah ke beranda/feed Instagram, bukan link postingan spesifik (/reel/KODE atau /p/KODE).",
                     last_updated_utc=now_utc,
                 ),
                 url,
@@ -1154,6 +1189,105 @@ def _lookup_fresh_cached_result(
     return None
 
 
+async def _enrich_missing_followers(
+    client: httpx.AsyncClient,
+    results: list[ScrapedMetricResult],
+    apify_token: str,
+    existing_deliverables: list[dict[str, Any]] | None = None,
+) -> list[ScrapedMetricResult]:
+    """
+    Populates missing KOL follower counts (TikTok authorMeta.fans & IG followersCount)
+    at most once per 24h per (platform, username), without altering unrounded post metrics.
+    """
+    now_mono = time.monotonic()
+    for row in existing_deliverables or []:
+        flw = _to_int_or_none(row.get("followers"))
+        uname = str(row.get("username") or "").strip().lstrip("@").lower()
+        plat = str(row.get("platform") or "").strip().lower()
+        if flw is not None and uname and plat:
+            _FOLLOWER_CACHE.setdefault((plat, uname), (now_mono, flw))
+
+    skip_names = {"tiktok_creator", "ig_creator", "blocked", "creator", ""}
+    missing_tt: dict[str, str] = {}
+    missing_ig: list[str] = []
+
+    def _cached_follower(plat: str, uname: str) -> int | None:
+        entry = _FOLLOWER_CACHE.get((plat.lower(), uname.lower()))
+        if entry and (now_mono - entry[0]) <= FOLLOWER_CACHE_TTL_SECONDS:
+            return entry[1]
+        return None
+
+    for r in results:
+        if r.followers is not None:
+            _FOLLOWER_CACHE[(r.platform.lower(), r.username.lower())] = (now_mono, r.followers)
+            continue
+        if r.metrics_status == "unavailable":
+            continue
+        uname = r.username.strip().lstrip("@").lower()
+        if uname in skip_names:
+            continue
+        if _cached_follower(r.platform, uname) is not None:
+            continue
+        if r.platform == "TikTok" and uname not in missing_tt:
+            missing_tt[uname] = r.link_post
+        elif r.platform == "Instagram" and uname not in missing_ig:
+            missing_ig.append(uname)
+
+    if apify_token and missing_tt:
+        allowed = _reserve_apify_budget(len(missing_tt))
+        if allowed > 0:
+            sample_urls = list(missing_tt.values())[:allowed]
+            try:
+                resp = await client.post(
+                    "https://api.apify.com/v2/acts/clockworks~tiktok-scraper/run-sync-get-dataset-items",
+                    params={"token": apify_token},
+                    json={"postURLs": sample_urls, "resultsPerPage": 1},
+                    timeout=60.0,
+                )
+                if resp.status_code < 400 and isinstance(resp.json(), list):
+                    for item in resp.json():
+                        if not isinstance(item, dict):
+                            continue
+                        am = item.get("authorMeta") if isinstance(item.get("authorMeta"), dict) else {}
+                        uname = str(am.get("name") or "").strip().lstrip("@").lower()
+                        fans = _to_int_or_none(am.get("fans"))
+                        if uname and fans is not None:
+                            _FOLLOWER_CACHE[("tiktok", uname)] = (now_mono, fans)
+            except Exception:
+                pass
+
+    if apify_token and missing_ig:
+        allowed_ig = _reserve_apify_budget(len(missing_ig))
+        if allowed_ig > 0:
+            try:
+                resp = await client.post(
+                    "https://api.apify.com/v2/acts/apify~instagram-profile-scraper/run-sync-get-dataset-items",
+                    params={"token": apify_token},
+                    json={"usernames": missing_ig[:allowed_ig]},
+                    timeout=60.0,
+                )
+                if resp.status_code < 400 and isinstance(resp.json(), list):
+                    for prof in resp.json():
+                        if not isinstance(prof, dict):
+                            continue
+                        uname = str(prof.get("username") or "").strip().lstrip("@").lower()
+                        flw = _to_int_or_none(prof.get("followersCount"))
+                        if uname and flw is not None:
+                            _FOLLOWER_CACHE[("instagram", uname)] = (now_mono, flw)
+            except Exception:
+                pass
+
+    enriched: list[ScrapedMetricResult] = []
+    for r in results:
+        if r.followers is None:
+            flw = _cached_follower(r.platform, r.username.strip().lstrip("@").lower())
+            if flw is not None:
+                enriched.append(ScrapedMetricResult(**{**r.to_dict(), "followers": flw}))
+                continue
+        enriched.append(r)
+    return enriched
+
+
 async def scrape_batch(
     urls: list[str],
     apify_token: str | None = None,
@@ -1225,6 +1359,7 @@ async def scrape_batch(
 
         pending_tt: list[tuple[str, str, str]] = []
         pending_ig: list[tuple[str, str]] = []
+        pending_ig_profiles: list[tuple[str, str, str]] = []
 
         for norm, res, resolved in free_outputs:
             results_by_norm[norm] = res
@@ -1233,12 +1368,44 @@ async def scrape_batch(
                 "URL Check (Bukan Link Post/Reel)",
             ):
                 continue
-            if res.platform == "TikTok" and res.actual_views is None:
+            if res.metric_source == "Instagram Profile URL":
+                pending_ig_profiles.append((res.link_post, norm, res.username))
+            elif res.platform == "TikTok" and res.actual_views is None:
                 pending_tt.append((res.link_post, norm, resolved))
             elif res.platform == "Instagram" and (
                 res.metrics_status == "unavailable" or res.actual_views is None
             ):
                 pending_ig.append((res.link_post, norm))
+
+        if eff_token and pending_ig_profiles:
+            allowed_prof = _reserve_apify_budget(len(pending_ig_profiles))
+            if allowed_prof > 0:
+                handles = [u for _, _, u in pending_ig_profiles[:allowed_prof]]
+                try:
+                    resp = await client.post(
+                        "https://api.apify.com/v2/acts/apify~instagram-profile-scraper/run-sync-get-dataset-items",
+                        params={"token": eff_token},
+                        json={"usernames": handles},
+                        timeout=90.0,
+                    )
+                    if resp.status_code < 400 and isinstance(resp.json(), list):
+                        by_uname = {
+                            str(p.get("username") or "").strip().lstrip("@").lower(): p
+                            for p in resp.json()
+                            if isinstance(p, dict)
+                        }
+                        for raw_u, norm, uname in pending_ig_profiles[:allowed_prof]:
+                            prof = by_uname.get(uname.lower())
+                            if prof and prof.get("latestPosts"):
+                                latest = prof["latestPosts"][0]
+                                flw = _to_int_or_none(prof.get("followersCount"))
+                                fname = str(prof.get("fullName") or uname)
+                                res_prof = _parse_instagram_profile_latest_post(latest, uname, fname, flw)
+                                results_by_norm[norm] = ScrapedMetricResult(
+                                    **{**res_prof.to_dict(), "link_post": raw_u, "normalized_url": norm}
+                                )
+                except Exception:
+                    pass
 
         if eff_token and pending_ig:
             allowed_ig = _reserve_apify_budget(len(pending_ig))
@@ -1278,14 +1445,19 @@ async def scrape_batch(
                     }
                 )
 
+    ordered_raw = [results_by_norm[normalize_post_url(u)] for u in unique_urls]
+    async with httpx.AsyncClient() as enrich_client:
+        ordered = await _enrich_missing_followers(
+            enrich_client,
+            ordered_raw,
+            eff_token,
+            existing_deliverables=existing_deliverables,
+        )
+
     now_mono = time.monotonic()
-    ordered: list[ScrapedMetricResult] = []
-    for u in unique_urls:
-        norm = normalize_post_url(u)
-        final_res = results_by_norm[norm]
+    for final_res in ordered:
         if final_res.metrics_status != "unavailable":
-            _SCRAPE_CACHE[norm] = (now_mono, final_res)
-        ordered.append(final_res)
+            _SCRAPE_CACHE[final_res.normalized_url] = (now_mono, final_res)
 
     return ordered, duplicates_skipped
 
@@ -1512,17 +1684,22 @@ async def auto_discover_and_scrape(
                         except Exception:
                             pass
 
-    # Deduplicate discovered posts by normalized_url
+    # Deduplicate discovered posts by normalized_url and enrich missing followers
     seen_urls: set[str] = set()
-    deduped: list[ScrapedMetricResult] = []
+    deduped_raw: list[ScrapedMetricResult] = []
     dups = 0
-    now_mono = time.monotonic()
     for item in collected:
         if item.normalized_url in seen_urls:
             dups += 1
             continue
         seen_urls.add(item.normalized_url)
-        deduped.append(item)
+        deduped_raw.append(item)
+
+    async with httpx.AsyncClient() as enrich_client:
+        deduped = await _enrich_missing_followers(enrich_client, deduped_raw, eff_token)
+
+    now_mono = time.monotonic()
+    for item in deduped:
         if item.metrics_status != "unavailable":
             _SCRAPE_CACHE[item.normalized_url] = (now_mono, item)
 

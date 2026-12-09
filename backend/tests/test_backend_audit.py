@@ -16,6 +16,8 @@ from app.env_loader import load_env_file
 from app.main import create_app
 from app.repository import SupabaseRestRepository, get_repository
 from app.scraper_service import (
+    _enrich_missing_followers,
+    _try_free_single_url,
     fetch_instagram_apify_batch,
     fetch_tiktok_apify_batch,
     get_scraper_budget_status,
@@ -1098,3 +1100,85 @@ def test_one_click_auto_discover_no_link_endpoint(monkeypatch: Any, tmp_path: Pa
     ).json()
     assert len(saved) == 1
     assert saved[0]["actual_views"] == 128400
+
+
+def test_follower_enrichment_preserves_exact_views_and_ig_profile_url(monkeypatch: Any) -> None:
+    reset_scraper_runtime_state()
+    monkeypatch.setenv("APIFY_API_TOKEN", "apify_api_fake_test_only")
+    monkeypatch.setenv("APIFY_MAX_PAID_ITEMS_PER_DAY", "20")
+
+    from app.scraper_service import ScrapedMetricResult
+
+    call_count = 0
+
+    def mock_follower_api(request: httpx.Request) -> httpx.Response:
+        nonlocal call_count
+        call_count += 1
+        if "clockworks~tiktok-scraper" in str(request.url):
+            return httpx.Response(200, json=[{"authorMeta": {"name": "mattos_fan", "fans": 85500}}])
+        if "apify~instagram-profile-scraper" in str(request.url):
+            return httpx.Response(200, json=[{"username": "suwongsofamily", "followersCount": 143200}])
+        return httpx.Response(404)
+
+    async def _run() -> None:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(mock_follower_api)) as client:
+            # 1. Enrich missing followers for TikTok (preserving exact 7153414 views) and IG
+            initial = [
+                ScrapedMetricResult(
+                    username="mattos_fan",
+                    kol_canonical_name="Matos Fan",
+                    platform="TikTok",
+                    deliverable_type="TikTok",
+                    link_post="https://www.tiktok.com/@mattos_fan/video/7707325541208149281",
+                    normalized_url="https://tiktok.com/@mattos_fan/video/7707325541208149281",
+                    followers=None,
+                    actual_views=7153414,
+                    likes=789296,
+                    comments=6264,
+                    shares=130759,
+                    saves=72124,
+                    post_date="2026-11-12",
+                    metrics_status="complete",
+                    metric_source="Apidojo TikTok Scraper (Batch)",
+                    remarks="",
+                    last_updated_utc="2026-12-09T00:00:00Z",
+                ),
+                ScrapedMetricResult(
+                    username="suwongsofamily",
+                    kol_canonical_name="Suwongso Family",
+                    platform="Instagram",
+                    deliverable_type="IG Reels",
+                    link_post="https://www.instagram.com/reel/DflwV78pW1b/",
+                    normalized_url="https://instagram.com/reel/DflwV78pW1b",
+                    followers=None,
+                    actual_views=37896,
+                    likes=None,
+                    comments=30,
+                    shares=None,
+                    saves=None,
+                    post_date="2026-11-11",
+                    metrics_status="hidden_metrics",
+                    metric_source="Apify Instagram Scraper (Batch)",
+                    remarks="",
+                    last_updated_utc="2026-12-09T00:00:00Z",
+                ),
+            ]
+            enriched = await _enrich_missing_followers(client, initial, "apify_api_fake_test_only")
+            assert enriched[0].followers == 85500
+            assert enriched[0].actual_views == 7153414  # Unrounded preserved!
+            assert enriched[1].followers == 143200
+            assert enriched[1].likes is None  # Hidden likes preserved!
+            assert call_count == 2
+
+            # 2. Repeat call uses 24h follower cache -> 0 new Apify calls!
+            enriched_again = await _enrich_missing_followers(client, initial, "apify_api_fake_test_only")
+            assert enriched_again[0].followers == 85500
+            assert enriched_again[1].followers == 143200
+            assert call_count == 2
+
+            # 3. IG profile URL detected properly instead of rejected as homepage
+            prof_res, _ = await _try_free_single_url(client, "https://www.instagram.com/suwongsofamily/")
+            assert prof_res.metric_source == "Instagram Profile URL"
+            assert prof_res.username == "suwongsofamily"
+
+    asyncio.run(_run())

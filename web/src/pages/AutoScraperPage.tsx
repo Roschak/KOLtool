@@ -85,7 +85,12 @@ export function AutoScraperPage({
     new Set(
       currentDataset.deliverables
         .map((d) => d.linkPost?.trim() ?? "")
-        .filter((u) => /^https?:\/\//i.test(u))
+        .filter(
+          (u) =>
+            /^https?:\/\//i.test(u) &&
+            !/^https?:\/\/(?:www\.)?instagram\.com\/(?:reels?\/?)?(?:\?.*)?$/i.test(u) &&
+            !/^https?:\/\/(?:www\.)?tiktok\.com\/(?:foryou\/?)?(?:\?.*)?$/i.test(u)
+        )
     )
   );
 
