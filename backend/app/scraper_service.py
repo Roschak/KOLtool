@@ -1547,19 +1547,22 @@ async def auto_discover_and_scrape(
     ttl_seconds = get_apify_cache_ttl_hours() * 3600
     if not force_refresh and ttl_seconds > 0:
         cached_entry = _DISCOVERY_CACHE.get(cache_key)
-        if cached_entry and (time.monotonic() - cached_entry[0]) <= ttl_seconds:
-            cached_list = [
-                ScrapedMetricResult(
-                    **{
-                        **r.to_dict(),
-                        "metric_source": r.metric_source
-                        if "(Cache Hemat)" in r.metric_source
-                        else f"{r.metric_source} (Cache Hemat)",
-                    }
-                )
-                for r in cached_entry[1]
-            ]
-            return cached_list, 0
+        if cached_entry:
+            age = time.monotonic() - cached_entry[0]
+            max_age = ttl_seconds if cached_entry[1] else min(600, ttl_seconds)
+            if age <= max_age:
+                cached_list = [
+                    ScrapedMetricResult(
+                        **{
+                            **r.to_dict(),
+                            "metric_source": r.metric_source
+                            if "(Cache Hemat)" in r.metric_source
+                            else f"{r.metric_source} (Cache Hemat)",
+                        }
+                    )
+                    for r in cached_entry[1]
+                ]
+                return cached_list, 0
 
     collected: list[ScrapedMetricResult] = []
     async with httpx.AsyncClient() as client:
@@ -1626,9 +1629,32 @@ async def auto_discover_and_scrape(
                                 uname = str(prof.get("username") or "ig_creator").strip().lstrip("@")
                                 fname = str(prof.get("fullName") or uname).strip()
                                 flw = _to_int_or_none(prof.get("followersCount"))
-                                for p in (prof.get("latestPosts") or [])[:per_user]:
-                                    if isinstance(p, dict):
+                                latest_posts = [p for p in (prof.get("latestPosts") or []) if isinstance(p, dict)]
+                                if latest_posts:
+                                    for p in latest_posts[:per_user]:
                                         collected.append(_parse_instagram_profile_latest_post(p, uname, fname, flw))
+                                elif flw is not None or prof.get("id"):
+                                    collected.append(
+                                        ScrapedMetricResult(
+                                            username=uname,
+                                            kol_canonical_name=fname,
+                                            platform="Instagram",
+                                            deliverable_type="IG Profile",
+                                            link_post=str(prof.get("url") or f"https://www.instagram.com/{uname}/"),
+                                            normalized_url=normalize_post_url(f"https://www.instagram.com/{uname}/"),
+                                            followers=flw,
+                                            actual_views=None,
+                                            likes=None,
+                                            comments=None,
+                                            shares=None,
+                                            saves=None,
+                                            post_date=None,
+                                            metrics_status="partial",
+                                            metric_source="Apify Instagram Profile Scraper (Auto)",
+                                            remarks=f"Profil IG @{uname} ditemukan ({flw or 0:,} followers), namun tidak ada postingan publik terbaru.",
+                                            last_updated_utc=utc_iso(),
+                                        )
+                                    )
                     except Exception:
                         pass
                 else:
@@ -1703,6 +1729,5 @@ async def auto_discover_and_scrape(
         if item.metrics_status != "unavailable":
             _SCRAPE_CACHE[item.normalized_url] = (now_mono, item)
 
-    if deduped:
-        _DISCOVERY_CACHE[cache_key] = (now_mono, deduped)
+    _DISCOVERY_CACHE[cache_key] = (now_mono, deduped)
     return deduped, dups

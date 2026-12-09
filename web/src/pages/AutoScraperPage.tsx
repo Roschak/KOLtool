@@ -119,6 +119,12 @@ export function AutoScraperPage({
         (i) => i.metricsStatus === "hidden_metrics" || i.metricsStatus === "partial"
       ).length;
       const unavailableCount = res.items.filter((i) => i.metricsStatus === "unavailable").length;
+      if (res.items.length === 0) {
+        setErrorMsg(
+          `Tidak ditemukan postingan publik untuk pencarian tersebut (kemungkinan akun belum punya post, bersifat private, atau kata kunci belum ada hasil). Coba username KOL aktif (mis. suwongsofamily, mattos_fan) atau hashtag brand (mis. #skincare).`
+        );
+        return;
+      }
       setStatusMsg(
         `1-Klik Auto-Scrape selesai: ${res.items.length} konten diambil (${merged.addedCount} baris baru masuk ke folder "${activeFolderName}", ${res.duplicatesSkipped + merged.dedupSkipped} duplikat dicegah).` +
           (hiddenCount > 0
@@ -143,16 +149,12 @@ export function AutoScraperPage({
       .map((s) => s.trim())
       .filter(Boolean);
 
-    const fallbackFolderBrand =
-      activeFolderName && !activeFolderName.toLowerCase().startsWith("campaign ")
-        ? [activeFolderName]
-        : [];
     const effectiveQueries =
       rawQueries.length > 0
         ? rawQueries
         : discoverMode === "usernames"
           ? folderHandles.slice(0, 10)
-          : fallbackFolderBrand;
+          : [];
 
     setErrorMsg(null);
     setStatusMsg(null);
@@ -182,7 +184,9 @@ export function AutoScraperPage({
       }
 
       setErrorMsg(
-        "Masukkan Brand/Hashtag/Username (contoh: cicaplast atau mattos_fan), atau upload data ke folder terlebih dahulu lalu klik tombol."
+        discoverMode === "keyword"
+          ? "Ketik kata kunci brand atau hashtag terlebih dahulu (contoh: cicaplast atau #skincare)."
+          : "Ketik username KOL terlebih dahulu (contoh: suwongsofamily, mattos_fan)."
       );
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "Auto-Scraping gagal.");
