@@ -916,17 +916,19 @@ def test_apify_credit_saver_cache_batching_and_daily_budget(monkeypatch: Any, tm
                 200,
                 json=[
                     {
-                        "id": "7704648223775886610",
-                        "playCount": 31450,
-                        "diggCount": 912,
-                        "commentCount": 44,
-                        "shareCount": 19,
-                        "collectCount": 27,
-                        "createTime": 1765000000,
-                        "authorMeta": {
-                            "name": "tt_kol",
-                            "nickName": "TikTok KOL",
-                            "fans": 88400,
+                        "id": "7707325541208149281",
+                        "inputSource": "https://www.tiktok.com/@mattos_fan/video/7707325541208149281",
+                        "views": 7147328,
+                        "likes": 788557,
+                        "comments": 6254,
+                        "shares": 130651,
+                        "bookmarks": 72056,
+                        "uploadedAt": 1794501571,
+                        "uploadedAtFormatted": "2026-11-12T16:39:31.000Z",
+                        "channel": {
+                            "name": "Matos Fan",
+                            "username": "mattos_fan",
+                            "followers": None,
                         },
                     }
                 ],
@@ -949,16 +951,22 @@ def test_apify_credit_saver_cache_batching_and_daily_budget(monkeypatch: Any, tm
             tt_map = await fetch_tiktok_apify_batch(
                 client,
                 [(
-                    "https://vt.tiktok.com/ZSpdNkbS8/",
-                    "https://tiktok.com/@tt_kol/video/7704648223775886610",
-                    "https://www.tiktok.com/@tt_kol/video/7704648223775886610",
+                    "https://www.tiktok.com/@mattos_fan/video/7707325541208149281",
+                    "https://tiktok.com/@mattos_fan/video/7707325541208149281",
+                    "https://www.tiktok.com/@mattos_fan/video/7707325541208149281",
                 )],
                 "apify_api_fake_test_only",
             )
-            tt_item = tt_map["https://tiktok.com/@tt_kol/video/7704648223775886610"]
-            assert tt_item.actual_views == 31450
-            assert tt_item.saves == 27
-            assert tt_item.followers == 88400
+            tt_item = tt_map["https://tiktok.com/@mattos_fan/video/7707325541208149281"]
+            assert tt_item.username == "mattos_fan"
+            assert tt_item.kol_canonical_name == "Matos Fan"
+            assert tt_item.actual_views == 7147328
+            assert tt_item.likes == 788557
+            assert tt_item.comments == 6254
+            assert tt_item.shares == 130651
+            assert tt_item.saves == 72056
+            assert tt_item.post_date == "2026-11-12"
+            assert tt_item.metrics_status == "complete"
 
     asyncio.run(_run_batch_parsers())
     assert len(calls) == 2
@@ -1010,3 +1018,83 @@ def test_apify_credit_saver_cache_batching_and_daily_budget(monkeypatch: Any, tm
     assert status_resp.status_code == 200
     assert status_resp.json()["apify_configured"] is True
     assert "apify_api_fake_test_only" not in status_resp.text
+
+
+def test_one_click_auto_discover_no_link_endpoint(monkeypatch: Any, tmp_path: Path) -> None:
+    reset_scraper_runtime_state()
+    monkeypatch.setenv("APIFY_API_TOKEN", "apify_api_fake_test_only")
+    monkeypatch.setenv("APIFY_CACHE_TTL_HOURS", "6")
+    monkeypatch.setenv("APIFY_MAX_PAID_ITEMS_PER_DAY", "20")
+
+    async def fake_auto_discover(
+        mode: str,
+        queries: list[str],
+        platforms: list[str] | None = None,
+        max_items: int = 5,
+        apify_token: str | None = None,
+        force_refresh: bool = False,
+    ):
+        from app.scraper_service import ScrapedMetricResult
+
+        return (
+            [
+                ScrapedMetricResult(
+                    username="cicaplast_creator",
+                    kol_canonical_name="Cicaplast KOL",
+                    platform="TikTok",
+                    deliverable_type="TikTok",
+                    link_post="https://www.tiktok.com/@cicaplast_creator/video/99887766",
+                    normalized_url="https://tiktok.com/@cicaplast_creator/video/99887766",
+                    followers=45200,
+                    actual_views=128400,
+                    likes=4310,
+                    comments=95,
+                    shares=210,
+                    saves=340,
+                    post_date="2026-12-08",
+                    metrics_status="complete",
+                    metric_source="Apidojo TikTok Scraper (Batch)",
+                    remarks="",
+                    last_updated_utc="2026-12-09T00:00:00Z",
+                )
+            ],
+            0,
+        )
+
+    import app.main as app_main
+
+    monkeypatch.setattr(app_main, "auto_discover_and_scrape", fake_auto_discover)
+
+    db_file = tmp_path / "test_autodiscover.db"
+    client = AsgiTestHelper(db_file)
+    register_user("discover@agency.com", "StrongPass!2026", role="agency", db_path=db_file)
+    tok = client.post(
+        "/api/auth/login",
+        json={"email": "discover@agency.com", "password": "StrongPass!2026", "device_id": "dev-d1"},
+    ).json()["token"]
+
+    camp = client.post(
+        "/api/campaigns",
+        json={"name": "Cicaplast Discovery", "brand_name": "Cicaplast"},
+        headers={"Authorization": f"Bearer {tok}"},
+    ).json()
+
+    # 1-Click keyword discovery without any URL
+    resp = client.post(
+        f"/api/campaigns/{camp['id']}/auto-scrape",
+        json={"mode": "keyword", "queries": ["cicaplast"], "platforms": ["tiktok", "instagram"], "max_items": 5},
+        headers={"Authorization": f"Bearer {tok}"},
+    )
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["scraped_count"] == 1
+    assert body["results"][0]["actual_views"] == 128400
+    assert body["results"][0]["username"] == "cicaplast_creator"
+
+    # Verify item was saved into the campaign folder automatically
+    saved = client.get(
+        f"/api/campaigns/{camp['id']}/deliverables",
+        headers={"Authorization": f"Bearer {tok}"},
+    ).json()
+    assert len(saved) == 1
+    assert saved[0]["actual_views"] == 128400

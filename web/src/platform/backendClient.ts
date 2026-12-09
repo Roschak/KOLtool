@@ -409,17 +409,10 @@ export async function backendFetchScraperStatus(
   return (await res.json()) as ScraperBudgetStatus;
 }
 
-export async function backendScrapeUrls(
+async function ensureBackendCampaignId(
   session: BackendAuthSession,
-  campaignName: string,
-  urls: string[],
-  options?: { apifyToken?: string; igAccessToken?: string; forceRefresh?: boolean }
-): Promise<{
-  items: RawDeliverableInput[];
-  duplicatesSkipped: number;
-  budgetStatus?: ScraperBudgetStatus;
-}> {
-  // Reuse existing campaign folder on backend matching active folder name
+  campaignName: string
+): Promise<string> {
   const listRes = await fetch(`${session.baseUrl}/api/campaigns`, {
     method: "GET",
     headers: { Authorization: `Bearer ${session.token}` },
@@ -427,59 +420,42 @@ export async function backendScrapeUrls(
   if (listRes.status === 401) {
     throw new BackendUnauthorizedError();
   }
-
-  let campaign: { id: string } | undefined;
   if (listRes.ok) {
     const existingList = (await listRes.json()) as Array<{ id: string; name: string }>;
-    campaign = existingList.find(
+    const found = existingList.find(
       (c) => c.name.trim().toLowerCase() === campaignName.trim().toLowerCase()
     );
+    if (found) return found.id;
   }
 
-  if (!campaign) {
-    const createRes = await fetch(`${session.baseUrl}/api/campaigns`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${session.token}`,
-      },
-      body: JSON.stringify({ name: campaignName, brand_name: campaignName }),
-    });
-    if (createRes.status === 401) {
-      throw new BackendUnauthorizedError();
-    }
-    if (!createRes.ok) {
-      const err = (await createRes.json().catch(() => ({}))) as { detail?: string };
-      throw new Error(err.detail ?? "Gagal membuat folder campaign di backend.");
-    }
-    campaign = (await createRes.json()) as { id: string };
-  }
-  const scrapeRes = await fetch(`${session.baseUrl}/api/campaigns/${campaign.id}/scrape`, {
+  const createRes = await fetch(`${session.baseUrl}/api/campaigns`, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
       Authorization: `Bearer ${session.token}`,
     },
-    body: JSON.stringify({
-      urls,
-      apify_token: options?.apifyToken?.trim() || null,
-      ig_access_token: options?.igAccessToken?.trim() || null,
-      save_to_campaign: true,
-      force_refresh: options?.forceRefresh === true,
-    }),
+    body: JSON.stringify({ name: campaignName, brand_name: campaignName }),
   });
-
-  if (!scrapeRes.ok) {
-    const err = (await scrapeRes.json().catch(() => ({}))) as { detail?: string };
-    throw new Error(err.detail ?? "Gagal menjalankan batch scraping.");
+  if (createRes.status === 401) {
+    throw new BackendUnauthorizedError();
   }
+  if (!createRes.ok) {
+    const err = (await createRes.json().catch(() => ({}))) as { detail?: string };
+    throw new Error(err.detail ?? "Gagal membuat folder campaign di backend.");
+  }
+  const campaign = (await createRes.json()) as { id: string };
+  return campaign.id;
+}
 
-  const payload = (await scrapeRes.json()) as {
-    duplicates_skipped: number;
-    budget_status?: ScraperBudgetStatus;
-    results: BackendScrapeItem[];
-  };
-
+function mapScrapePayload(payload: {
+  duplicates_skipped: number;
+  budget_status?: ScraperBudgetStatus;
+  results: BackendScrapeItem[];
+}): {
+  items: RawDeliverableInput[];
+  duplicatesSkipped: number;
+  budgetStatus?: ScraperBudgetStatus;
+} {
   const items: RawDeliverableInput[] = payload.results.map((r) => ({
     kolCanonicalName: r.kol_canonical_name,
     username: r.username,
@@ -504,4 +480,96 @@ export async function backendScrapeUrls(
     duplicatesSkipped: payload.duplicates_skipped,
     budgetStatus: payload.budget_status,
   };
+}
+
+export async function backendScrapeUrls(
+  session: BackendAuthSession,
+  campaignName: string,
+  urls: string[],
+  options?: { apifyToken?: string; igAccessToken?: string; forceRefresh?: boolean }
+): Promise<{
+  items: RawDeliverableInput[];
+  duplicatesSkipped: number;
+  budgetStatus?: ScraperBudgetStatus;
+}> {
+  const campaignId = await ensureBackendCampaignId(session, campaignName);
+  const scrapeRes = await fetch(`${session.baseUrl}/api/campaigns/${campaignId}/scrape`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${session.token}`,
+    },
+    body: JSON.stringify({
+      urls,
+      apify_token: options?.apifyToken?.trim() || null,
+      ig_access_token: options?.igAccessToken?.trim() || null,
+      save_to_campaign: true,
+      force_refresh: options?.forceRefresh === true,
+    }),
+  });
+
+  if (scrapeRes.status === 401) {
+    throw new BackendUnauthorizedError();
+  }
+  if (!scrapeRes.ok) {
+    const err = (await scrapeRes.json().catch(() => ({}))) as { detail?: string };
+    throw new Error(err.detail ?? "Gagal menjalankan batch scraping.");
+  }
+
+  const payload = (await scrapeRes.json()) as {
+    duplicates_skipped: number;
+    budget_status?: ScraperBudgetStatus;
+    results: BackendScrapeItem[];
+  };
+  return mapScrapePayload(payload);
+}
+
+export async function backendAutoDiscoverScrape(
+  session: BackendAuthSession,
+  campaignName: string,
+  options: {
+    mode: "keyword" | "usernames" | "folder_sync";
+    queries?: string[];
+    platforms?: Array<"tiktok" | "instagram">;
+    maxItems?: number;
+    apifyToken?: string;
+    forceRefresh?: boolean;
+  }
+): Promise<{
+  items: RawDeliverableInput[];
+  duplicatesSkipped: number;
+  budgetStatus?: ScraperBudgetStatus;
+}> {
+  const campaignId = await ensureBackendCampaignId(session, campaignName);
+  const scrapeRes = await fetch(`${session.baseUrl}/api/campaigns/${campaignId}/auto-scrape`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${session.token}`,
+    },
+    body: JSON.stringify({
+      mode: options.mode,
+      queries: options.queries ?? [],
+      platforms: options.platforms ?? ["tiktok", "instagram"],
+      max_items: options.maxItems ?? 5,
+      apify_token: options.apifyToken?.trim() || null,
+      save_to_campaign: true,
+      force_refresh: options.forceRefresh === true,
+    }),
+  });
+
+  if (scrapeRes.status === 401) {
+    throw new BackendUnauthorizedError();
+  }
+  if (!scrapeRes.ok) {
+    const err = (await scrapeRes.json().catch(() => ({}))) as { detail?: string };
+    throw new Error(err.detail ?? "Gagal menjalankan Auto-Cari & Scrap.");
+  }
+
+  const payload = (await scrapeRes.json()) as {
+    duplicates_skipped: number;
+    budget_status?: ScraperBudgetStatus;
+    results: BackendScrapeItem[];
+  };
+  return mapScrapePayload(payload);
 }

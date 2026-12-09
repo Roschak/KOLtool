@@ -4,14 +4,17 @@ import {
   CheckCircle2,
   Clock,
   FolderSync,
+  Hash,
   Link2,
-  Play,
   RefreshCw,
+  Users,
+  Zap,
 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { formatNumber } from "../core/formatters";
 import type { CampaignDataset, RawDeliverableInput } from "../core/types";
 import {
+  backendAutoDiscoverScrape,
   backendFetchScraperStatus,
   backendScrapeUrls,
   type BackendAuthSession,
@@ -36,6 +39,9 @@ const AUTO_INTERVAL_OPTIONS = [
   { value: 1440, label: "Auto-Scrape Harian (24 Jam)" },
 ];
 
+type DiscoverMode = "keyword" | "usernames";
+type PlatformScope = "both" | "tiktok" | "instagram";
+
 export function AutoScraperPage({
   session,
   activeFolderName,
@@ -43,6 +49,13 @@ export function AutoScraperPage({
   onScrapedItems,
   onNavigateTab,
 }: AutoScraperPageProps) {
+  const [discoverMode, setDiscoverMode] = useState<DiscoverMode>("keyword");
+  const [queryText, setQueryText] = useState(() =>
+    currentDataset.config.brandName !== "KOL Campaign" ? currentDataset.config.brandName : ""
+  );
+  const [platformScope, setPlatformScope] = useState<PlatformScope>("both");
+  const [maxItems, setMaxItems] = useState<number>(5);
+  const [showManualUrls, setShowManualUrls] = useState(false);
   const [urlsText, setUrlsText] = useState("");
   const [apifyToken, setApifyToken] = useState("");
   const [igToken, setIgToken] = useState("");
@@ -76,83 +89,208 @@ export function AutoScraperPage({
     )
   );
 
-  const runScrape = useCallback(
-    async (explicitUrls?: string[]) => {
-      const targetUrls = (
-        explicitUrls ??
-        urlsText
-          .split(/\r?\n/)
-          .map((u) => u.trim())
-          .filter(Boolean)
-      ).filter(Boolean);
+  const folderHandles = Array.from(
+    new Set(
+      currentDataset.deliverables
+        .map((d) => d.username?.trim().replace(/^@/, "") ?? "")
+        .filter((u) => u && !u.startsWith("kol_") && u !== "tiktok_creator" && u !== "ig_creator")
+    )
+  );
 
-      if (targetUrls.length === 0) {
-        setErrorMsg("Masukkan minimal 1 URL TikTok atau Instagram.");
+  const applyScrapeResult = useCallback(
+    (
+      res: {
+        items: RawDeliverableInput[];
+        duplicatesSkipped: number;
+        budgetStatus?: ScraperBudgetStatus;
+      },
+      sourceLabel: string
+    ) => {
+      if (res.budgetStatus) setBudgetStatus(res.budgetStatus);
+      const merged = onScrapedItems(res.items, sourceLabel);
+      setLastResults(res.items);
+      setLastRunAt(new Date().toLocaleTimeString("id-ID"));
+      const hiddenCount = res.items.filter(
+        (i) => i.metricsStatus === "hidden_metrics" || i.metricsStatus === "partial"
+      ).length;
+      const unavailableCount = res.items.filter((i) => i.metricsStatus === "unavailable").length;
+      setStatusMsg(
+        `1-Klik Auto-Scrape selesai: ${res.items.length} konten diambil (${merged.addedCount} baris baru masuk ke folder "${activeFolderName}", ${res.duplicatesSkipped + merged.dedupSkipped} duplikat dicegah).` +
+          (hiddenCount > 0
+            ? ` ${hiddenCount} konten berstatus hidden/parsial — bisa dilengkapi di tab Content.`
+            : "") +
+          (unavailableCount > 0 ? ` ${unavailableCount} konten tidak tersedia secara publik.` : "")
+      );
+    },
+    [activeFolderName, onScrapedItems]
+  );
+
+  const resolvePlatforms = (): Array<"tiktok" | "instagram"> =>
+    platformScope === "tiktok"
+      ? ["tiktok"]
+      : platformScope === "instagram"
+        ? ["instagram"]
+        : ["tiktok", "instagram"];
+
+  const handleOneClickAutoDiscover = useCallback(async () => {
+    const rawQueries = queryText
+      .split(/[\r\n,]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+
+    const fallbackFolderBrand =
+      activeFolderName && !activeFolderName.toLowerCase().startsWith("campaign ")
+        ? [activeFolderName]
+        : [];
+    const effectiveQueries =
+      rawQueries.length > 0
+        ? rawQueries
+        : discoverMode === "usernames"
+          ? folderHandles.slice(0, 10)
+          : fallbackFolderBrand;
+
+    setErrorMsg(null);
+    setStatusMsg(null);
+    setBusy(true);
+    try {
+      if (effectiveQueries.length > 0) {
+        const res = await backendAutoDiscoverScrape(session, activeFolderName, {
+          mode: discoverMode,
+          queries: effectiveQueries,
+          platforms: resolvePlatforms(),
+          maxItems,
+          apifyToken,
+          forceRefresh,
+        });
+        applyScrapeResult(res, "1-Klik Auto-Scraper");
         return;
       }
 
-      setErrorMsg(null);
-      setStatusMsg(null);
-      setBusy(true);
-      try {
-        const { items, duplicatesSkipped, budgetStatus: nextBudget } = await backendScrapeUrls(
-          session,
-          activeFolderName,
-          targetUrls,
-          { apifyToken, igAccessToken: igToken, forceRefresh }
-        );
-        if (nextBudget) setBudgetStatus(nextBudget);
-        const merged = onScrapedItems(items, "Python Auto-Scraper");
-        setLastResults(items);
-        setLastRunAt(new Date().toLocaleTimeString("id-ID"));
-        const unavailableCount = items.filter((i) => i.metricsStatus === "unavailable").length;
-        const hiddenCount = items.filter(
-          (i) => i.metricsStatus === "hidden_metrics" || i.metricsStatus === "partial"
-        ).length;
-        setStatusMsg(
-          `Auto-Scrape selesai: ${items.length} URL diproses (${merged.addedCount} baris baru masuk ke folder "${activeFolderName}", ${duplicatesSkipped + merged.dedupSkipped} duplikat dicegah).` +
-            (hiddenCount > 0
-              ? ` ${hiddenCount} konten Instagram berstatus hidden/parsial — lengkapi di tab Content jika kreator mengirim insight.`
-              : "") +
-            (unavailableCount > 0
-              ? ` ${unavailableCount} URL tidak memiliki data publik/terkena batas platform — lihat kolom Keterangan di tabel bawah.`
-              : "")
-        );
-      } catch (err) {
-        setErrorMsg(err instanceof Error ? err.message : "Auto-Scraping gagal.");
-      } finally {
-        setBusy(false);
+      if (folderUrls.length > 0) {
+        const res = await backendScrapeUrls(session, activeFolderName, folderUrls, {
+          apifyToken,
+          igAccessToken: igToken,
+          forceRefresh,
+        });
+        applyScrapeResult(res, "1-Klik Sync Folder");
+        return;
       }
-    },
-    [session, activeFolderName, urlsText, apifyToken, igToken, forceRefresh, onScrapedItems]
-  );
+
+      setErrorMsg(
+        "Masukkan Brand/Hashtag/Username (contoh: cicaplast atau mattos_fan), atau upload data ke folder terlebih dahulu lalu klik tombol."
+      );
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Auto-Scraping gagal.");
+    } finally {
+      setBusy(false);
+    }
+  }, [
+    queryText,
+    activeFolderName,
+    discoverMode,
+    folderHandles,
+    folderUrls,
+    session,
+    platformScope,
+    maxItems,
+    apifyToken,
+    igToken,
+    forceRefresh,
+    applyScrapeResult,
+  ]);
+
+  const handleOneClickSyncFolder = useCallback(async () => {
+    setErrorMsg(null);
+    setStatusMsg(null);
+    setBusy(true);
+    try {
+      if (folderUrls.length > 0) {
+        const res = await backendScrapeUrls(session, activeFolderName, folderUrls, {
+          apifyToken,
+          igAccessToken: igToken,
+          forceRefresh,
+        });
+        applyScrapeResult(res, "1-Klik Sync Folder");
+      } else if (folderHandles.length > 0) {
+        const res = await backendAutoDiscoverScrape(session, activeFolderName, {
+          mode: "usernames",
+          queries: folderHandles.slice(0, 10),
+          platforms: resolvePlatforms(),
+          maxItems,
+          apifyToken,
+          forceRefresh,
+        });
+        applyScrapeResult(res, "1-Klik Sync KOL Folder");
+      } else {
+        setErrorMsg(
+          `Folder "${activeFolderName}" belum berisi Link Post atau Username KOL. Gunakan kotak Auto-Cari di atas atau Import Excel/CSV.`
+        );
+      }
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Sync folder gagal.");
+    } finally {
+      setBusy(false);
+    }
+  }, [
+    folderUrls,
+    folderHandles,
+    session,
+    activeFolderName,
+    apifyToken,
+    igToken,
+    forceRefresh,
+    platformScope,
+    maxItems,
+    applyScrapeResult,
+  ]);
+
+  const handleManualUrlScrape = async () => {
+    const targetUrls = urlsText
+      .split(/\r?\n/)
+      .map((u) => u.trim())
+      .filter(Boolean);
+    if (targetUrls.length === 0) {
+      setErrorMsg("Masukkan minimal 1 URL TikTok atau Instagram.");
+      return;
+    }
+    setErrorMsg(null);
+    setStatusMsg(null);
+    setBusy(true);
+    try {
+      const res = await backendScrapeUrls(session, activeFolderName, targetUrls, {
+        apifyToken,
+        igAccessToken: igToken,
+        forceRefresh,
+      });
+      applyScrapeResult(res, "Python Auto-Scraper");
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Scraping URL gagal.");
+    } finally {
+      setBusy(false);
+    }
+  };
 
   useEffect(() => {
     if (autoIntervalMin <= 0) return;
     const ms = autoIntervalMin * 60 * 1000;
     const timer = window.setInterval(() => {
       if (busy) return;
-      const typed = urlsText
-        .split(/\r?\n/)
-        .map((u) => u.trim())
-        .filter(Boolean);
-      const targets = typed.length > 0 ? typed : folderUrls;
-      if (targets.length > 0) {
-        void runScrape(targets);
+      if (queryText.trim()) {
+        void handleOneClickAutoDiscover();
+      } else if (folderUrls.length > 0 || folderHandles.length > 0) {
+        void handleOneClickSyncFolder();
       }
     }, ms);
     return () => window.clearInterval(timer);
-  }, [autoIntervalMin, busy, urlsText, folderUrls, runScrape]);
-
-  const handleLoadFromFolder = () => {
-    setErrorMsg(null);
-    if (folderUrls.length === 0) {
-      setErrorMsg(`Belum ada Link Post di folder "${activeFolderName}".`);
-      return;
-    }
-    setUrlsText(folderUrls.join("\n"));
-    setStatusMsg(`${folderUrls.length} URL unik dimuat dari folder "${activeFolderName}".`);
-  };
+  }, [
+    autoIntervalMin,
+    busy,
+    queryText,
+    folderUrls.length,
+    folderHandles.length,
+    handleOneClickAutoDiscover,
+    handleOneClickSyncFolder,
+  ]);
 
   return (
     <div className="space-y-5">
@@ -164,55 +302,161 @@ export function AutoScraperPage({
             </div>
             <div>
               <h2 className="text-base font-bold text-slate-900">
-                Auto-Scraper Sosial Media (TikTok & Instagram)
+                Auto-Scraper Sosial Media (Tanpa Input Link Manual)
               </h2>
               <p className="text-xs text-slate-500">
-                Ambil angka real Views, Likes, Comments, Shares, Saves & Followers apa adanya (tanpa
-                pembulatan, anti-duplikat URL) langsung ke folder{" "}
-                <strong className="text-slate-800">{activeFolderName}</strong>.
+                Cukup ketik <strong>Kata Kunci / Hashtag / Username KOL</strong> atau{" "}
+                <strong>1-Klik Sync Folder</strong> — sistem otomatis mencari &amp; menarik angka
+                real ke folder <strong className="text-slate-800">{activeFolderName}</strong>.
               </p>
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="inline-flex items-center gap-1.5 rounded-lg bg-slate-100 px-3 py-1.5 text-xs font-medium text-slate-700">
-              <FolderSync className="h-3.5 w-3.5 text-sky-600" />
-              Folder: <strong>{activeFolderName}</strong>
-            </span>
-          </div>
+          <span className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-slate-100 px-3 py-1.5 text-xs font-medium text-slate-700">
+            <FolderSync className="h-3.5 w-3.5 text-sky-600" />
+            Folder: <strong>{activeFolderName}</strong>
+          </span>
         </div>
 
         <div className="mt-4 space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <label htmlFor="autoscraper-urls" className="text-xs font-semibold text-slate-800">
-              Daftar URL TikTok / Instagram (1 link per baris)
-            </label>
-            <button
-              type="button"
-              onClick={handleLoadFromFolder}
-              className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3 text-xs font-medium text-slate-700 hover:bg-slate-100"
-            >
-              <Link2 className="h-3.5 w-3.5" />
-              Muat Link dari Folder ({folderUrls.length})
-            </button>
+          {/* 1-Click Zero-Link Discovery Card */}
+          <div className="space-y-3 rounded-xl border border-sky-200 bg-sky-50/40 p-4">
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setDiscoverMode("keyword")}
+                className={`inline-flex min-h-[34px] items-center gap-1.5 rounded-lg px-3 text-xs font-semibold transition ${
+                  discoverMode === "keyword"
+                    ? "bg-slate-900 text-white"
+                    : "border border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+                }`}
+              >
+                <Hash className="h-3.5 w-3.5" />
+                Auto-Cari Brand / Hashtag
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setDiscoverMode("usernames");
+                  if (!queryText.trim() && folderHandles.length > 0) {
+                    setQueryText(folderHandles.slice(0, 10).join(", "));
+                  }
+                }}
+                className={`inline-flex min-h-[34px] items-center gap-1.5 rounded-lg px-3 text-xs font-semibold transition ${
+                  discoverMode === "usernames"
+                    ? "bg-slate-900 text-white"
+                    : "border border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+                }`}
+              >
+                <Users className="h-3.5 w-3.5" />
+                Auto dari Username KOL ({folderHandles.length} di folder)
+              </button>
+            </div>
+
+            <div className="grid gap-2.5 sm:grid-cols-12">
+              <div className="sm:col-span-6">
+                <label className="block text-xs">
+                  <span className="font-semibold text-slate-800">
+                    {discoverMode === "keyword"
+                      ? "Nama Brand / Produk / Hashtag (tanpa perlu URL!)"
+                      : "Username / Handle KOL (pisahkan koma atau baris baru)"}
+                  </span>
+                  <input
+                    type="text"
+                    value={queryText}
+                    onChange={(e) => setQueryText(e.target.value)}
+                    placeholder={
+                      discoverMode === "keyword"
+                        ? "Contoh: cicaplast atau #skincareviral"
+                        : "Contoh: suwongsofamily, mattos_fan"
+                    }
+                    className="mt-1 min-h-[42px] w-full rounded-lg border border-slate-200 bg-white px-3 text-xs text-slate-900 focus:border-slate-900 focus:outline-none"
+                  />
+                </label>
+              </div>
+
+              <div className="sm:col-span-3">
+                <label className="block text-xs">
+                  <span className="font-semibold text-slate-800">Platform</span>
+                  <select
+                    aria-label="Platform Scraping"
+                    value={platformScope}
+                    onChange={(e) => setPlatformScope(e.target.value as PlatformScope)}
+                    className="mt-1 min-h-[42px] w-full rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-800"
+                  >
+                    <option value="both">TikTok + Instagram</option>
+                    <option value="tiktok">TikTok saja</option>
+                    <option value="instagram">Instagram saja</option>
+                  </select>
+                </label>
+              </div>
+
+              <div className="sm:col-span-3">
+                <label className="block text-xs">
+                  <span className="font-semibold text-slate-800">Batas Hemat Kredit</span>
+                  <select
+                    aria-label="Maksimal Konten"
+                    value={maxItems}
+                    onChange={(e) => setMaxItems(Number(e.target.value))}
+                    className="mt-1 min-h-[42px] w-full rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-800"
+                  >
+                    <option value={3}>3 konten / platform</option>
+                    <option value={5}>5 konten / platform (Hemat)</option>
+                    <option value={10}>10 konten / platform</option>
+                  </select>
+                </label>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2.5 pt-1">
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void handleOneClickAutoDiscover()}
+                className="inline-flex min-h-[44px] items-center gap-2 rounded-lg bg-slate-900 px-5 text-xs font-semibold text-white shadow-sm hover:bg-slate-800 disabled:opacity-50"
+              >
+                {busy ? (
+                  <RefreshCw className="h-4 w-4 animate-spin" />
+                ) : (
+                  <Zap className="h-4 w-4 text-sky-400" />
+                )}
+                {busy ? "Sedang Auto-Cari & Scrap..." : "1-Klik: Cari & Scrap Otomatis"}
+              </button>
+
+              {(folderUrls.length > 0 || folderHandles.length > 0) && (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void handleOneClickSyncFolder()}
+                  className="inline-flex min-h-[44px] items-center gap-2 rounded-lg border border-sky-300 bg-white px-4 text-xs font-semibold text-sky-900 hover:bg-sky-50 disabled:opacity-50"
+                >
+                  <FolderSync className="h-4 w-4 text-sky-700" />
+                  1-Klik Sync Folder Aktif ({folderUrls.length || folderHandles.length} item)
+                </button>
+              )}
+
+              {lastResults.length > 0 && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => onNavigateTab("overview")}
+                    className="min-h-[44px] rounded-lg border border-slate-200 bg-white px-3.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                  >
+                    Lihat Overview
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onNavigateTab("content")}
+                    className="min-h-[44px] rounded-lg border border-slate-200 bg-white px-3.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                  >
+                    Tab Content (Detail / Manual IG)
+                  </button>
+                </>
+              )}
+            </div>
           </div>
 
-          <textarea
-            id="autoscraper-urls"
-            rows={6}
-            value={urlsText}
-            onChange={(e) => setUrlsText(e.target.value)}
-            placeholder={
-              "https://www.tiktok.com/@username/video/...\nhttps://www.instagram.com/reel/...\nhttps://www.instagram.com/p/..."
-            }
-            className="w-full rounded-xl border border-slate-200 bg-slate-50 p-3.5 font-mono text-xs text-slate-900 focus:border-slate-900 focus:bg-white focus:outline-none"
-          />
-          <p className="text-[11px] text-slate-500">
-            Pastikan memakai <strong>link postingan/video spesifik</strong> (misalnya{" "}
-            <code>tiktok.com/@user/video/123...</code> atau <code>instagram.com/reel/ABC...</code>
-            ), bukan halaman beranda/feed seperti <code>instagram.com/reels</code>.
-          </p>
-
+          {/* Credit-Saver Scheduler & Budget Monitor */}
           <div className="flex flex-col gap-3 rounded-xl border border-slate-200 bg-slate-50/70 p-3.5">
             <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
               <div className="flex flex-wrap items-center gap-2 text-xs">
@@ -235,23 +479,33 @@ export function AutoScraperPage({
                 )}
               </div>
 
-              <button
-                type="button"
-                onClick={() => setShowTokens((v) => !v)}
-                className="text-left text-xs font-medium text-sky-700 hover:text-sky-900"
-              >
-                {showTokens
-                  ? "Sembunyikan Token Kustom"
-                  : budgetStatus?.apify_configured
-                    ? "Apify Server Aktif (+ Ganti Token Kustom)"
-                    : "+ Atur Token Apify / IG Graph API (Opsional)"}
-              </button>
+              <div className="flex flex-wrap items-center gap-3">
+                <button
+                  type="button"
+                  onClick={() => setShowManualUrls((v) => !v)}
+                  className="inline-flex items-center gap-1 text-xs font-medium text-slate-600 hover:text-slate-900"
+                >
+                  <Link2 className="h-3.5 w-3.5" />
+                  {showManualUrls ? "Tutup Input Link Manual" : "Opsi Lanjutan: Link Manual"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowTokens((v) => !v)}
+                  className="text-xs font-medium text-sky-700 hover:text-sky-900"
+                >
+                  {showTokens
+                    ? "Sembunyikan Token Kustom"
+                    : budgetStatus?.apify_configured
+                      ? "Apify Server Aktif (+ Ganti Token)"
+                      : "+ Token Apify / IG API"}
+                </button>
+              </div>
             </div>
 
             <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200/80 pt-2.5 text-[11px] text-slate-600">
               <span>
-                Mode Hemat Kredit: TikTok gratis dicoba duluan, URL di-batch 1x run, cache{" "}
-                <strong>{budgetStatus?.cache_ttl_hours ?? 6} jam</strong> aktif
+                Mode Hemat Kredit: hasil di-cache{" "}
+                <strong>{budgetStatus?.cache_ttl_hours ?? 6} jam</strong> agar tidak dobel tagihan
                 {budgetStatus && (
                   <>
                     {" "}
@@ -279,7 +533,7 @@ export function AutoScraperPage({
             <div className="grid gap-3 rounded-xl border border-slate-200 bg-white p-3.5 sm:grid-cols-2">
               <label className="text-xs">
                 <span className="font-medium text-slate-700">
-                  Apify API Token (Opsional — untuk IG Views/Shares saat publik hide)
+                  Apify API Token Kustom (Opsional — server sudah pakai .env)
                 </span>
                 <input
                   type="password"
@@ -304,40 +558,31 @@ export function AutoScraperPage({
             </div>
           )}
 
-          <div className="flex flex-wrap items-center gap-3">
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => void runScrape()}
-              className="inline-flex min-h-[44px] items-center gap-2 rounded-lg bg-slate-900 px-5 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
-            >
-              {busy ? (
-                <RefreshCw className="h-4 w-4 animate-spin" />
-              ) : (
-                <Play className="h-4 w-4" />
-              )}
-              {busy ? "Sedang Auto-Scrape..." : "Auto-Scrape & Simpan ke Folder"}
-            </button>
-
-            {lastResults.length > 0 && (
-              <>
-                <button
-                  type="button"
-                  onClick={() => onNavigateTab("overview")}
-                  className="min-h-[44px] rounded-lg border border-slate-200 bg-white px-4 text-xs font-medium text-slate-700 hover:bg-slate-50"
-                >
-                  Lihat Ringkasan Overview
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onNavigateTab("content")}
-                  className="min-h-[44px] rounded-lg border border-slate-200 bg-white px-4 text-xs font-medium text-slate-700 hover:bg-slate-50"
-                >
-                  Cek / Lengkapi Hidden IG di Content
-                </button>
-              </>
-            )}
-          </div>
+          {showManualUrls && (
+            <div className="space-y-2.5 rounded-xl border border-slate-200 bg-slate-50/50 p-3.5">
+              <label htmlFor="autoscraper-urls" className="block text-xs font-semibold text-slate-800">
+                Input URL Post/Reel Manual (Opsional — 1 link per baris)
+              </label>
+              <textarea
+                id="autoscraper-urls"
+                rows={4}
+                value={urlsText}
+                onChange={(e) => setUrlsText(e.target.value)}
+                placeholder={
+                  "https://www.tiktok.com/@username/video/...\nhttps://www.instagram.com/reel/..."
+                }
+                className="w-full rounded-lg border border-slate-200 bg-white p-3 font-mono text-xs text-slate-900 focus:border-slate-900 focus:outline-none"
+              />
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void handleManualUrlScrape()}
+                className="min-h-[38px] rounded-lg border border-slate-300 bg-white px-4 text-xs font-semibold text-slate-800 hover:bg-slate-100 disabled:opacity-50"
+              >
+                Scrap URL Manual
+              </button>
+            </div>
+          )}
 
           {errorMsg && (
             <div className="flex items-start gap-2 rounded-lg border border-rose-200 bg-rose-50 p-3 text-xs text-rose-800">
@@ -371,7 +616,7 @@ export function AutoScraperPage({
                   <th className="px-3 py-2 text-right">Comments</th>
                   <th className="px-3 py-2 text-right">Shares</th>
                   <th className="px-3 py-2 text-right">Saves</th>
-                  <th className="px-3 py-2">Status & Sumber</th>
+                  <th className="px-3 py-2">Status &amp; Sumber</th>
                   <th className="px-3 py-2">Keterangan</th>
                 </tr>
               </thead>

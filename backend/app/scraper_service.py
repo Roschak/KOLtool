@@ -18,6 +18,7 @@ from .db import utc_iso, utc_now
 
 BLOCKED_HOSTS = {"localhost", "metadata.google.internal"}
 _SCRAPE_CACHE: dict[str, tuple[float, "ScrapedMetricResult"]] = {}
+_DISCOVERY_CACHE: dict[str, tuple[float, list["ScrapedMetricResult"]]] = {}
 _APIFY_DAILY_USAGE: dict[str, int] = {}
 
 
@@ -69,6 +70,7 @@ def _reserve_apify_budget(requested: int) -> int:
 
 def reset_scraper_runtime_state() -> None:
     _SCRAPE_CACHE.clear()
+    _DISCOVERY_CACHE.clear()
     _APIFY_DAILY_USAGE.clear()
 
 
@@ -689,20 +691,42 @@ def _extract_tt_video_id(url: str) -> str:
 
 def _parse_apidojo_tiktok_item(item: dict[str, Any], raw_url: str, norm_url: str) -> ScrapedMetricResult:
     now_utc = utc_iso()
+    channel = item.get("channel") if isinstance(item.get("channel"), dict) else {}
     author = item.get("authorMeta") if isinstance(item.get("authorMeta"), dict) else {}
-    username = str(author.get("name") or item.get("authorName") or "tiktok_creator").strip()
-    canonical = str(author.get("nickName") or username).strip()
-    views = _to_int_or_none(item.get("playCount"))
-    likes = _to_int_or_none(item.get("diggCount"))
-    comments = _to_int_or_none(item.get("commentCount"))
-    shares = _to_int_or_none(item.get("shareCount"))
-    saves = _to_int_or_none(item.get("collectCount"))
-    ts = _to_int_or_none(item.get("createTime"))
-    post_date = (
-        datetime.fromtimestamp(ts, tz=timezone.utc).strftime("%Y-%m-%d")
-        if ts
-        else None
-    )
+    username = str(
+        channel.get("username")
+        or author.get("name")
+        or item.get("authorName")
+        or "tiktok_creator"
+    ).strip().lstrip("@")
+    canonical = str(
+        channel.get("name") or author.get("nickName") or username
+    ).strip()
+
+    raw_views = item.get("views") if item.get("views") is not None else item.get("playCount")
+    raw_likes = item.get("likes") if item.get("likes") is not None else item.get("diggCount")
+    raw_comments = item.get("comments") if item.get("comments") is not None else item.get("commentCount")
+    raw_shares = item.get("shares") if item.get("shares") is not None else item.get("shareCount")
+    raw_saves = item.get("bookmarks") if item.get("bookmarks") is not None else item.get("collectCount")
+    raw_followers = channel.get("followers") if channel.get("followers") is not None else author.get("fans")
+
+    views = _to_int_or_none(raw_views)
+    likes = _to_int_or_none(raw_likes)
+    comments = _to_int_or_none(raw_comments)
+    shares = _to_int_or_none(raw_shares)
+    saves = _to_int_or_none(raw_saves)
+    followers = _to_int_or_none(raw_followers)
+
+    fmt_date = str(item.get("uploadedAtFormatted") or "").strip()
+    if len(fmt_date) >= 10 and fmt_date[:4].isdigit():
+        post_date: str | None = fmt_date[:10]
+    else:
+        ts = _to_int_or_none(item.get("uploadedAt") or item.get("createTime"))
+        post_date = (
+            datetime.fromtimestamp(ts, tz=timezone.utc).strftime("%Y-%m-%d")
+            if ts
+            else None
+        )
     return ScrapedMetricResult(
         username=username,
         kol_canonical_name=canonical,
@@ -710,7 +734,7 @@ def _parse_apidojo_tiktok_item(item: dict[str, Any], raw_url: str, norm_url: str
         deliverable_type="TikTok",
         link_post=raw_url,
         normalized_url=norm_url,
-        followers=_to_int_or_none(author.get("fans")),
+        followers=followers,
         actual_views=views,
         likes=likes,
         comments=comments,
@@ -758,7 +782,12 @@ async def fetch_tiktok_apify_batch(
     for idx, item in enumerate(items):
         if not isinstance(item, dict):
             continue
-        vid = str(item.get("id") or "") or _extract_tt_video_id(str(item.get("webVideoUrl") or ""))
+        vid = (
+            str(item.get("id") or "")
+            or _extract_tt_video_id(str(item.get("inputSource") or ""))
+            or _extract_tt_video_id(str(item.get("postPage") or ""))
+            or _extract_tt_video_id(str(item.get("webVideoUrl") or ""))
+        )
         target = id_to_target.get(vid)
         if not target and idx < len(targets):
             target = (targets[idx][0], targets[idx][1])
@@ -1073,7 +1102,10 @@ def _lookup_fresh_cached_result(
     mem = _SCRAPE_CACHE.get(norm_url)
     if mem and (time.monotonic() - mem[0]) <= ttl_seconds:
         cached = mem[1]
-        if cached.metrics_status != "unavailable":
+        if (
+            cached.metrics_status != "unavailable"
+            and (cached.actual_views is not None or cached.likes is not None or cached.comments is not None)
+        ):
             src = cached.metric_source
             return ScrapedMetricResult(
                 **{
@@ -1084,6 +1116,12 @@ def _lookup_fresh_cached_result(
 
     row = db_by_url.get(norm_url)
     if not row or str(row.get("metrics_status") or "") == "unavailable":
+        return None
+    if (
+        _to_int_or_none(row.get("actual_views")) is None
+        and _to_int_or_none(row.get("likes")) is None
+        and _to_int_or_none(row.get("comments")) is None
+    ):
         return None
     ts_str = str(row.get("last_updated_utc") or "")
     try:
@@ -1250,3 +1288,244 @@ async def scrape_batch(
         ordered.append(final_res)
 
     return ordered, duplicates_skipped
+
+
+def _parse_instagram_profile_latest_post(
+    post: dict[str, Any],
+    profile_username: str,
+    profile_fullname: str,
+    followers: int | None,
+) -> ScrapedMetricResult:
+    now_utc = utc_iso()
+    code = str(post.get("shortCode") or "").strip()
+    raw_url = str(post.get("url") or "").strip() or (
+        f"https://www.instagram.com/p/{code}/" if code else f"https://www.instagram.com/{profile_username}/"
+    )
+    norm_url = normalize_post_url(raw_url)
+    ptype = str(post.get("type") or post.get("productType") or "").lower()
+    deliverable_type = "IG Reels" if ("video" in ptype or "clip" in ptype or "/reel/" in norm_url.lower()) else "IG Post"
+
+    views = _to_int_or_none(post.get("videoViewCount") or post.get("videoPlayCount"))
+    raw_likes = post.get("likesCount")
+    likes = None if raw_likes == -1 else _to_int_or_none(raw_likes)
+    comments = _to_int_or_none(post.get("commentsCount"))
+    ts = str(post.get("timestamp") or "")
+    post_date = ts[:10] if len(ts) >= 10 else None
+
+    hidden_likes = likes is None
+    if hidden_likes:
+        status = "hidden_metrics"
+        remarks = "Likes disembunyikan (hidden) pada post ini; metrik lain diambil via Apify."
+    elif views is None and deliverable_type == "IG Reels":
+        status = "partial"
+        remarks = ""
+    else:
+        status = "complete"
+        remarks = ""
+
+    return ScrapedMetricResult(
+        username=profile_username,
+        kol_canonical_name=profile_fullname or profile_username,
+        platform="Instagram",
+        deliverable_type=deliverable_type,
+        link_post=raw_url,
+        normalized_url=norm_url,
+        followers=followers,
+        actual_views=views,
+        likes=likes,
+        comments=comments,
+        shares=None,
+        saves=None,
+        post_date=post_date,
+        metrics_status=status,
+        metric_source="Apify Instagram Profile/Search (Auto)",
+        remarks=remarks,
+        last_updated_utc=now_utc,
+    )
+
+
+async def auto_discover_and_scrape(
+    mode: str,
+    queries: list[str],
+    platforms: list[str] | None = None,
+    max_items: int = 5,
+    apify_token: str | None = None,
+    force_refresh: bool = False,
+) -> tuple[list[ScrapedMetricResult], int]:
+    """
+    Zero-link 1-click auto-discovery scraper using Apify:
+    - mode='keyword': searches TikTok (apidojo/tiktok-scraper keywords) and Instagram
+      (#tag -> apify/instagram-scraper tags, or keyword -> apify/instagram-search-scraper).
+    - mode='usernames': fetches latest posts & followers by KOL handles via
+      apify/instagram-profile-scraper and apidojo/tiktok-scraper startUrls.
+    Protected by strict max_items cap (1..20), 6h TTL cache, and daily budget guard.
+    """
+    clean_mode = "usernames" if mode.strip().lower() == "usernames" else "keyword"
+    clean_queries = [q.strip() for q in queries if q.strip()]
+    if not clean_queries:
+        return [], 0
+
+    clean_platforms = {p.strip().lower() for p in (platforms or ["tiktok", "instagram"]) if p.strip()}
+    capped_items = max(1, min(20, int(max_items)))
+    eff_token = get_effective_apify_token(apify_token)
+    if not eff_token:
+        raise ValueError("APIFY_API_TOKEN belum dikonfigurasi di server (.env) untuk Auto-Cari tanpa link.")
+
+    cache_key = f"{clean_mode}|{','.join(sorted(clean_platforms))}|{capped_items}|{','.join(q.lower() for q in clean_queries)}"
+    ttl_seconds = get_apify_cache_ttl_hours() * 3600
+    if not force_refresh and ttl_seconds > 0:
+        cached_entry = _DISCOVERY_CACHE.get(cache_key)
+        if cached_entry and (time.monotonic() - cached_entry[0]) <= ttl_seconds:
+            cached_list = [
+                ScrapedMetricResult(
+                    **{
+                        **r.to_dict(),
+                        "metric_source": r.metric_source
+                        if "(Cache Hemat)" in r.metric_source
+                        else f"{r.metric_source} (Cache Hemat)",
+                    }
+                )
+                for r in cached_entry[1]
+            ]
+            return cached_list, 0
+
+    collected: list[ScrapedMetricResult] = []
+    async with httpx.AsyncClient() as client:
+        if "tiktok" in clean_platforms:
+            allowed_tt = _reserve_apify_budget(capped_items)
+            if allowed_tt > 0:
+                if clean_mode == "usernames":
+                    handles = [q.lstrip("@") for q in clean_queries]
+                    tt_input: dict[str, Any] = {
+                        "startUrls": [f"https://www.tiktok.com/@{h}" for h in handles],
+                        "maxItems": allowed_tt,
+                        "includeSearchKeywords": False,
+                    }
+                else:
+                    tt_input = {
+                        "keywords": clean_queries,
+                        "sortType": "RELEVANCE",
+                        "dateRange": "DEFAULT",
+                        "maxItems": allowed_tt,
+                        "includeSearchKeywords": False,
+                    }
+                try:
+                    resp = await client.post(
+                        "https://api.apify.com/v2/acts/apidojo~tiktok-scraper/run-sync-get-dataset-items",
+                        params={"token": eff_token},
+                        json=tt_input,
+                        timeout=90.0,
+                    )
+                    if resp.status_code < 400 and isinstance(resp.json(), list):
+                        for item in resp.json()[:allowed_tt]:
+                            if not isinstance(item, dict):
+                                continue
+                            vid = str(item.get("id") or "")
+                            ch = item.get("channel") if isinstance(item.get("channel"), dict) else {}
+                            handle = str(ch.get("username") or "").strip().lstrip("@")
+                            raw_u = (
+                                str(item.get("postPage") or item.get("webVideoUrl") or "").strip()
+                                or (f"https://www.tiktok.com/@{handle}/video/{vid}" if handle and vid else str(item.get("inputSource") or ""))
+                            )
+                            if raw_u:
+                                parsed = _parse_apidojo_tiktok_item(item, raw_u, normalize_post_url(raw_u))
+                                if parsed.actual_views is not None or parsed.likes is not None:
+                                    collected.append(parsed)
+                except Exception:
+                    pass
+
+        if "instagram" in clean_platforms:
+            allowed_ig = _reserve_apify_budget(capped_items)
+            if allowed_ig > 0:
+                if clean_mode == "usernames":
+                    handles = [q.lstrip("@") for q in clean_queries]
+                    try:
+                        resp = await client.post(
+                            "https://api.apify.com/v2/acts/apify~instagram-profile-scraper/run-sync-get-dataset-items",
+                            params={"token": eff_token},
+                            json={"usernames": handles},
+                            timeout=90.0,
+                        )
+                        if resp.status_code < 400 and isinstance(resp.json(), list):
+                            per_user = max(1, allowed_ig // max(1, len(handles)))
+                            for prof in resp.json():
+                                if not isinstance(prof, dict):
+                                    continue
+                                uname = str(prof.get("username") or "ig_creator").strip().lstrip("@")
+                                fname = str(prof.get("fullName") or uname).strip()
+                                flw = _to_int_or_none(prof.get("followersCount"))
+                                for p in (prof.get("latestPosts") or [])[:per_user]:
+                                    if isinstance(p, dict):
+                                        collected.append(_parse_instagram_profile_latest_post(p, uname, fname, flw))
+                    except Exception:
+                        pass
+                else:
+                    tag_urls = [
+                        f"https://www.instagram.com/explore/tags/{re.sub(r'[^a-zA-Z0-9_]', '', q.lstrip('#').lower())}/"
+                        for q in clean_queries
+                    ]
+                    tag_urls = [u for u in tag_urls if not u.endswith("/explore/tags//")]
+                    ig_found = 0
+                    if tag_urls:
+                        try:
+                            resp = await client.post(
+                                "https://api.apify.com/v2/acts/apify~instagram-scraper/run-sync-get-dataset-items",
+                                params={"token": eff_token},
+                                json={
+                                    "directUrls": tag_urls[:2],
+                                    "resultsType": "posts",
+                                    "resultsLimit": allowed_ig,
+                                },
+                                timeout=90.0,
+                            )
+                            if resp.status_code < 400 and isinstance(resp.json(), list):
+                                for item in resp.json()[:allowed_ig]:
+                                    if isinstance(item, dict) and (item.get("shortCode") or item.get("url")):
+                                        raw_u = str(item.get("url") or f"https://www.instagram.com/p/{item.get('shortCode')}/")
+                                        collected.append(_parse_instagram_apify_item(item, raw_u, normalize_post_url(raw_u)))
+                                        ig_found += 1
+                        except Exception:
+                            pass
+
+                    if ig_found == 0:
+                        try:
+                            resp = await client.post(
+                                "https://api.apify.com/v2/acts/apify~instagram-search-scraper/run-sync-get-dataset-items",
+                                params={"token": eff_token},
+                                json={
+                                    "search": clean_queries[0],
+                                    "searchType": "user",
+                                    "searchLimit": min(2, allowed_ig),
+                                },
+                                timeout=90.0,
+                            )
+                            if resp.status_code < 400 and isinstance(resp.json(), list):
+                                for prof in resp.json():
+                                    if not isinstance(prof, dict):
+                                        continue
+                                    uname = str(prof.get("username") or "ig_creator").strip().lstrip("@")
+                                    fname = str(prof.get("fullName") or uname).strip()
+                                    flw = _to_int_or_none(prof.get("followersCount"))
+                                    for p in (prof.get("latestPosts") or [])[:max(1, allowed_ig // 2)]:
+                                        if isinstance(p, dict):
+                                            collected.append(_parse_instagram_profile_latest_post(p, uname, fname, flw))
+                        except Exception:
+                            pass
+
+    # Deduplicate discovered posts by normalized_url
+    seen_urls: set[str] = set()
+    deduped: list[ScrapedMetricResult] = []
+    dups = 0
+    now_mono = time.monotonic()
+    for item in collected:
+        if item.normalized_url in seen_urls:
+            dups += 1
+            continue
+        seen_urls.add(item.normalized_url)
+        deduped.append(item)
+        if item.metrics_status != "unavailable":
+            _SCRAPE_CACHE[item.normalized_url] = (now_mono, item)
+
+    if deduped:
+        _DISCOVERY_CACHE[cache_key] = (now_mono, deduped)
+    return deduped, dups

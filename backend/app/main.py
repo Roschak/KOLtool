@@ -28,7 +28,12 @@ from .cleanup_worker import retention_worker_loop, run_retention_cleanup
 from .db import utc_iso
 from .env_loader import load_env_file
 from .repository import get_repository
-from .scraper_service import get_scraper_budget_status, normalize_post_url, scrape_batch
+from .scraper_service import (
+    auto_discover_and_scrape,
+    get_scraper_budget_status,
+    normalize_post_url,
+    scrape_batch,
+)
 from .supabase_client import ensure_supabase_bucket_exists, load_supabase_config
 
 load_env_file()
@@ -116,6 +121,16 @@ class ScrapeBatchBody(BaseModel):
     apify_token: str | None = None
     ig_access_token: str | None = None
     ig_media_ids: dict[str, str] | None = None
+    save_to_campaign: bool = True
+    force_refresh: bool = False
+
+
+class AutoDiscoverScrapeBody(BaseModel):
+    mode: str = Field(default="keyword")  # keyword | usernames | folder_sync
+    queries: list[str] = Field(default_factory=list)
+    platforms: list[str] = Field(default_factory=lambda: ["tiktok", "instagram"])
+    max_items: int = Field(default=5, ge=1, le=20)
+    apify_token: str | None = None
     save_to_campaign: bool = True
     force_refresh: bool = False
 
@@ -488,6 +503,102 @@ def create_app(db_path: Path | None = None) -> FastAPI:
             existing_deliverables=existing_rows,
             force_refresh=body.force_refresh,
         )
+
+        if body.save_to_campaign and results:
+            deliverables = [
+                DeliverableIn(
+                    kol_canonical_name=r.kol_canonical_name,
+                    username=r.username,
+                    platform=r.platform,
+                    deliverable_type=r.deliverable_type,
+                    followers=r.followers,
+                    post_date=r.post_date,
+                    link_post=r.link_post,
+                    actual_views=r.actual_views,
+                    likes=r.likes,
+                    comments=r.comments,
+                    shares=r.shares,
+                    saves=r.saves,
+                    metrics_status=r.metrics_status,
+                    metric_source=r.metric_source,
+                    remarks=r.remarks,
+                    last_updated_utc=r.last_updated_utc,
+                )
+                for r in results
+            ]
+            api_upsert_deliverables(campaign_id, deliverables, ctx)
+
+        return {
+            "scraped_count": len(results),
+            "duplicates_skipped": duplicates_skipped,
+            "budget_status": get_scraper_budget_status(),
+            "results": [r.to_dict() for r in results],
+        }
+
+    @app.post("/api/campaigns/{campaign_id}/auto-scrape")
+    async def api_auto_discover_scrape(
+        campaign_id: str,
+        body: AutoDiscoverScrapeBody,
+        ctx: Annotated[AuthContext, Depends(require_auth)],
+    ) -> dict[str, Any]:
+        _assert_campaign_owner(campaign_id, ctx.user_id)
+        existing_rows = repo.list_deliverables(campaign_id)
+        clean_mode = body.mode.strip().lower()
+
+        if clean_mode == "folder_sync":
+            folder_urls = [
+                str(r.get("link_post") or "").strip()
+                for r in existing_rows
+                if str(r.get("link_post") or "").strip()
+            ]
+            if folder_urls:
+                results, duplicates_skipped = await scrape_batch(
+                    urls=folder_urls,
+                    apify_token=body.apify_token,
+                    existing_deliverables=[] if body.force_refresh else existing_rows,
+                    force_refresh=body.force_refresh,
+                )
+            else:
+                folder_handles = list(
+                    dict.fromkeys(
+                        str(r.get("username") or "").strip()
+                        for r in existing_rows
+                        if str(r.get("username") or "").strip()
+                    )
+                )
+                if not folder_handles:
+                    raise HTTPException(
+                        status_code=400,
+                        detail="Folder ini belum memiliki Link Post maupun Username KOL untuk di-sync.",
+                    )
+                try:
+                    results, duplicates_skipped = await auto_discover_and_scrape(
+                        mode="usernames",
+                        queries=folder_handles[:10],
+                        platforms=body.platforms,
+                        max_items=body.max_items,
+                        apify_token=body.apify_token,
+                        force_refresh=body.force_refresh,
+                    )
+                except ValueError as exc:
+                    raise HTTPException(status_code=400, detail=str(exc)) from exc
+        else:
+            if not body.queries:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Masukkan minimal 1 Kata Kunci / Hashtag atau Username KOL.",
+                )
+            try:
+                results, duplicates_skipped = await auto_discover_and_scrape(
+                    mode=clean_mode,
+                    queries=body.queries,
+                    platforms=body.platforms,
+                    max_items=body.max_items,
+                    apify_token=body.apify_token,
+                    force_refresh=body.force_refresh,
+                )
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
 
         if body.save_to_campaign and results:
             deliverables = [
