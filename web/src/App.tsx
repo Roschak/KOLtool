@@ -171,7 +171,7 @@ export function DashboardShell({
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900 lg:flex">
       {/* Desktop Sidebar */}
-      <aside className="no-print hidden lg:flex lg:w-64 lg:shrink-0 lg:flex-col lg:border-r lg:border-slate-200 lg:bg-white">
+      <aside className="no-print hidden lg:sticky lg:top-0 lg:flex lg:h-screen lg:w-64 lg:shrink-0 lg:flex-col lg:overflow-y-auto lg:border-r lg:border-slate-200 lg:bg-white">
         <div className="flex h-16 items-center gap-2.5 border-b border-slate-200 px-5">
           <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-slate-900 text-sky-400">
             <BarChart3 className="h-5 w-5" />
@@ -182,7 +182,7 @@ export function DashboardShell({
           </div>
         </div>
 
-        <nav aria-label="Navigasi Utama" className="flex-1 space-y-1 p-3">
+        <nav aria-label="Navigasi Utama" className="space-y-1 p-3">
           {sidebarItems.map((item) => {
             const Icon = item.icon;
             const active = activeTab === item.id;
@@ -204,7 +204,7 @@ export function DashboardShell({
           })}
         </nav>
 
-        <div className="space-y-2 border-t border-slate-200 p-4 text-xs">
+        <div className="mt-2 space-y-2 border-t border-slate-200 p-4 text-xs">
           <div className="flex items-center justify-between gap-2">
             <span className="truncate font-semibold text-slate-800">{session.email}</span>
             <span className="shrink-0 rounded bg-indigo-100 px-1.5 py-0.5 text-[10px] font-bold uppercase text-indigo-800">
