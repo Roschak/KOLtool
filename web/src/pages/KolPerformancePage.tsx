@@ -1,5 +1,6 @@
 import { ArrowUpDown, ChevronRight, ExternalLink, X } from "lucide-react";
 import { useMemo, useState } from "react";
+import { TierBadge } from "../components/TierBadge";
 import {
   formatCompactNumber,
   formatCurrencyIdr,
@@ -52,7 +53,7 @@ export function KolPerformancePage({ kols, tiers }: KolPerformancePageProps) {
       {/* Tier Comparison Matrix */}
       <section className="rounded-xl border border-slate-200 bg-white p-4">
         <h2 className="text-sm font-semibold text-slate-900">
-          Perbandingan Performa Kategori Tier KOL (Nano, Micro, Mid, Macro)
+          Perbandingan Performa Kategori Tier KOL (Nano, Micro, Mid, Macro &amp; Mega / Big)
         </h2>
         <div className="mt-3 overflow-x-auto">
           <table className="w-full min-w-[640px] text-left text-xs">
@@ -72,7 +73,9 @@ export function KolPerformancePage({ kols, tiers }: KolPerformancePageProps) {
             <tbody className="divide-y divide-slate-100 tabular-nums">
               {tiers.map((t) => (
                 <tr key={t.tier} className="hover:bg-slate-50/70">
-                  <td className="py-2.5 pr-3 font-semibold text-slate-900">{t.tier}</td>
+                  <td className="py-2.5 pr-3">
+                    <TierBadge tier={t.tier} showSizeHint />
+                  </td>
                   <td className="py-2.5 pr-3 text-right">{formatNumber(t.kolCount)}</td>
                   <td className="py-2.5 pr-3 text-right">{formatNumber(t.deliverablesCount)}</td>
                   <td className="py-2.5 pr-3 text-right font-semibold text-slate-900">
@@ -154,9 +157,7 @@ export function KolPerformancePage({ kols, tiers }: KolPerformancePageProps) {
                     <p className="truncate text-sm font-semibold text-slate-900">
                       {kol.kolCanonicalName}
                     </p>
-                    <span className="rounded bg-indigo-50 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-700">
-                      {kol.tier}
-                    </span>
+                    <TierBadge tier={kol.tier} />
                   </div>
                   <p className="mt-1 truncate text-xs text-slate-500">
                     {kol.platforms.join(" + ")} · {kol.persona} · {kol.deliverablesCount} konten
@@ -218,9 +219,7 @@ export function KolPerformancePage({ kols, tiers }: KolPerformancePageProps) {
                       </p>
                     </td>
                     <td className="px-3 py-3">
-                      <span className="rounded bg-slate-100 px-1.5 py-0.5 font-semibold text-slate-700">
-                        {kol.tier}
-                      </span>
+                      <TierBadge tier={kol.tier} />
                     </td>
                     <td className="px-3 py-3 text-slate-600">{kol.persona}</td>
                     <td className="px-3 py-3 text-right">{kol.deliverablesCount}</td>

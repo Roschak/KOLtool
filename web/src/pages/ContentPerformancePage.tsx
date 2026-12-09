@@ -1,5 +1,6 @@
 import { ArrowUpDown, Edit3, ExternalLink, TrendingDown, TrendingUp, X } from "lucide-react";
 import { useMemo, useState } from "react";
+import { TierBadge } from "../components/TierBadge";
 import {
   formatCompactNumber,
   formatCurrencyIdr,
@@ -236,9 +237,7 @@ export function ContentPerformancePage({
                   </td>
                   <td className="px-3 py-2.5">{d.platform}</td>
                   <td className="px-3 py-2.5">
-                    <span className="rounded bg-slate-100 px-1.5 py-0.5 font-medium text-slate-700">
-                      {d.tier}
-                    </span>
+                    <TierBadge tier={d.tier} />
                   </td>
                   <td className="px-3 py-2.5 text-slate-500">{d.postDate ?? "—"}</td>
                   <td className="px-3 py-2.5 text-right font-semibold text-slate-900">

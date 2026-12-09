@@ -12,7 +12,14 @@ interface FilterBarProps {
 }
 
 const PLATFORMS: Array<"ALL" | SocialPlatform> = ["ALL", "TikTok", "Instagram", "YouTube"];
-const TIERS: Array<"ALL" | KolTier> = ["ALL", "NANO", "MICRO", "MID", "MACRO", "MEGA"];
+const TIER_OPTIONS: Array<{ value: "ALL" | KolTier; label: string }> = [
+  { value: "ALL", label: "Semua Tier" },
+  { value: "NANO", label: "NANO (<10K)" },
+  { value: "MICRO", label: "MICRO (10K–50K)" },
+  { value: "MID", label: "MID (50K–100K)" },
+  { value: "MACRO", label: "MACRO / Big (100K–1M)" },
+  { value: "MEGA", label: "MEGA / Big (1M+)" },
+];
 
 export function FilterBar({
   filters,
@@ -75,9 +82,9 @@ export function FilterBar({
             }
             className="min-h-[44px] rounded-lg border border-slate-200 bg-white px-3 text-sm text-slate-700 focus:border-slate-900 focus:outline-none"
           >
-            {TIERS.map((t) => (
-              <option key={t} value={t}>
-                {t === "ALL" ? "Semua Tier" : t}
+            {TIER_OPTIONS.map((t) => (
+              <option key={t.value} value={t.value}>
+                {t.label}
               </option>
             ))}
           </select>

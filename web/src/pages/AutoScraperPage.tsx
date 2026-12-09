@@ -11,8 +11,10 @@ import {
   Zap,
 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
+import { TierBadge } from "../components/TierBadge";
 import { formatNumber } from "../core/formatters";
-import type { CampaignDataset, RawDeliverableInput } from "../core/types";
+import { resolveKolTier } from "../core/kpiEngine";
+import type { CampaignDataset, KolTier, RawDeliverableInput } from "../core/types";
 import {
   backendAutoDiscoverScrape,
   backendFetchScraperStatus,
@@ -65,6 +67,7 @@ export function AutoScraperPage({
   const [autoIntervalMin, setAutoIntervalMin] = useState<number>(0);
   const [lastRunAt, setLastRunAt] = useState<string | null>(null);
   const [lastResults, setLastResults] = useState<RawDeliverableInput[]>([]);
+  const [tierFilter, setTierFilter] = useState<"ALL" | KolTier>("ALL");
   const [busy, setBusy] = useState(false);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -608,75 +611,125 @@ export function AutoScraperPage({
         </div>
       </section>
 
-      {lastResults.length > 0 && (
-        <section className="rounded-xl border border-slate-200 bg-white p-5">
-          <h3 className="text-sm font-semibold text-slate-900">
-            Hasil Auto-Scrape Terbaru ({lastResults.length} Konten — Nilai Real Apa Adanya)
-          </h3>
-          <div className="mt-3 overflow-x-auto">
-            <table className="min-w-full divide-y divide-slate-200 text-left text-xs">
-              <thead className="bg-slate-50 text-[11px] font-semibold uppercase text-slate-500">
-                <tr>
-                  <th className="px-3 py-2">Username</th>
-                  <th className="px-3 py-2">Platform</th>
-                  <th className="px-3 py-2 text-right">Followers</th>
-                  <th className="px-3 py-2 text-right">Views</th>
-                  <th className="px-3 py-2 text-right">Likes</th>
-                  <th className="px-3 py-2 text-right">Comments</th>
-                  <th className="px-3 py-2 text-right">Shares</th>
-                  <th className="px-3 py-2 text-right">Saves</th>
-                  <th className="px-3 py-2">Status &amp; Sumber</th>
-                  <th className="px-3 py-2">Keterangan</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {lastResults.map((item, idx) => (
-                  <tr key={`${item.linkPost ?? idx}-${idx}`} className="hover:bg-slate-50">
-                    <td className="px-3 py-2 font-medium text-slate-900">{item.username}</td>
-                    <td className="px-3 py-2 text-slate-600">{item.platform}</td>
-                    <td className="px-3 py-2 text-right tabular-nums">
-                      {formatNumber(item.followers)}
-                    </td>
-                    <td className="px-3 py-2 text-right tabular-nums font-semibold">
-                      {formatNumber(item.actualViews)}
-                    </td>
-                    <td className="px-3 py-2 text-right tabular-nums">
-                      {formatNumber(item.likes)}
-                    </td>
-                    <td className="px-3 py-2 text-right tabular-nums">
-                      {formatNumber(item.comments)}
-                    </td>
-                    <td className="px-3 py-2 text-right tabular-nums">
-                      {formatNumber(item.shares)}
-                    </td>
-                    <td className="px-3 py-2 text-right tabular-nums">
-                      {formatNumber(item.saves)}
-                    </td>
-                    <td className="px-3 py-2">
-                      <span
-                        className={`inline-block rounded px-2 py-0.5 text-[10px] font-semibold ${
-                          item.metricsStatus === "complete"
-                            ? "bg-emerald-100 text-emerald-800"
-                            : item.metricsStatus === "partial" ||
-                                item.metricsStatus === "hidden_metrics"
-                              ? "bg-amber-100 text-amber-800"
-                              : "bg-slate-100 text-slate-700"
-                        }`}
-                      >
-                        {item.metricsStatus}
-                      </span>
-                      <span className="ml-1.5 text-[11px] text-slate-500">{item.metricSource}</span>
-                    </td>
-                    <td className="max-w-xs px-3 py-2 text-[11px] text-slate-600">
-                      {item.remarks || "—"}
-                    </td>
-                  </tr>
+      {lastResults.length > 0 && (() => {
+        const resolveItemTier = (item: RawDeliverableInput): KolTier | null => {
+          if (item.tier?.trim()) return resolveKolTier(item.tier, item.followers ?? null);
+          if (item.followers === null || item.followers === undefined) return null;
+          return resolveKolTier(undefined, item.followers);
+        };
+        const tierCounts: Record<KolTier, number> = { NANO: 0, MICRO: 0, MID: 0, MACRO: 0, MEGA: 0 };
+        for (const it of lastResults) {
+          const t = resolveItemTier(it);
+          if (t) tierCounts[t] += 1;
+        }
+        const visibleResults =
+          tierFilter === "ALL"
+            ? lastResults
+            : lastResults.filter((it) => resolveItemTier(it) === tierFilter);
+
+        return (
+          <section className="rounded-xl border border-slate-200 bg-white p-5">
+            <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+              <h3 className="text-sm font-semibold text-slate-900">
+                Hasil Auto-Scrape Terbaru ({visibleResults.length} dari {lastResults.length} Konten — Nilai Real Apa Adanya)
+              </h3>
+              <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                <button
+                  type="button"
+                  onClick={() => setTierFilter("ALL")}
+                  className={`rounded-md px-2.5 py-1 font-semibold transition ${
+                    tierFilter === "ALL"
+                      ? "bg-slate-900 text-white"
+                      : "bg-slate-100 text-slate-700 hover:bg-slate-200"
+                  }`}
+                >
+                  Semua ({lastResults.length})
+                </button>
+                {(["NANO", "MICRO", "MID", "MACRO", "MEGA"] as KolTier[]).map((t) => (
+                  <button
+                    key={t}
+                    type="button"
+                    onClick={() => setTierFilter((cur) => (cur === t ? "ALL" : t))}
+                    className={`rounded-md px-2.5 py-1 font-semibold transition ${
+                      tierFilter === t
+                        ? "bg-slate-900 text-white"
+                        : "bg-slate-100 text-slate-700 hover:bg-slate-200"
+                    }`}
+                  >
+                    {t === "MACRO" || t === "MEGA" ? `${t} (Big)` : t}: {tierCounts[t]}
+                  </button>
                 ))}
-              </tbody>
-            </table>
-          </div>
-        </section>
-      )}
+              </div>
+            </div>
+            <div className="mt-3 overflow-x-auto">
+              <table className="min-w-full divide-y divide-slate-200 text-left text-xs">
+                <thead className="bg-slate-50 text-[11px] font-semibold uppercase text-slate-500">
+                  <tr>
+                    <th className="px-3 py-2">Username</th>
+                    <th className="px-3 py-2">Platform</th>
+                    <th className="px-3 py-2">Tier Kreator</th>
+                    <th className="px-3 py-2 text-right">Followers</th>
+                    <th className="px-3 py-2 text-right">Views</th>
+                    <th className="px-3 py-2 text-right">Likes</th>
+                    <th className="px-3 py-2 text-right">Comments</th>
+                    <th className="px-3 py-2 text-right">Shares</th>
+                    <th className="px-3 py-2 text-right">Saves</th>
+                    <th className="px-3 py-2">Status &amp; Sumber</th>
+                    <th className="px-3 py-2">Keterangan</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {visibleResults.map((item, idx) => (
+                    <tr key={`${item.linkPost ?? idx}-${idx}`} className="hover:bg-slate-50">
+                      <td className="px-3 py-2 font-medium text-slate-900">{item.username}</td>
+                      <td className="px-3 py-2 text-slate-600">{item.platform}</td>
+                      <td className="px-3 py-2">
+                        <TierBadge tier={resolveItemTier(item)} showSizeHint />
+                      </td>
+                      <td className="px-3 py-2 text-right tabular-nums">
+                        {formatNumber(item.followers)}
+                      </td>
+                      <td className="px-3 py-2 text-right tabular-nums font-semibold">
+                        {formatNumber(item.actualViews)}
+                      </td>
+                      <td className="px-3 py-2 text-right tabular-nums">
+                        {formatNumber(item.likes)}
+                      </td>
+                      <td className="px-3 py-2 text-right tabular-nums">
+                        {formatNumber(item.comments)}
+                      </td>
+                      <td className="px-3 py-2 text-right tabular-nums">
+                        {formatNumber(item.shares)}
+                      </td>
+                      <td className="px-3 py-2 text-right tabular-nums">
+                        {formatNumber(item.saves)}
+                      </td>
+                      <td className="px-3 py-2">
+                        <span
+                          className={`inline-block rounded px-2 py-0.5 text-[10px] font-semibold ${
+                            item.metricsStatus === "complete"
+                              ? "bg-emerald-100 text-emerald-800"
+                              : item.metricsStatus === "partial" ||
+                                  item.metricsStatus === "hidden_metrics"
+                                ? "bg-amber-100 text-amber-800"
+                                : "bg-slate-100 text-slate-700"
+                          }`}
+                        >
+                          {item.metricsStatus}
+                        </span>
+                        <span className="ml-1.5 text-[11px] text-slate-500">{item.metricSource}</span>
+                      </td>
+                      <td className="max-w-xs px-3 py-2 text-[11px] text-slate-600">
+                        {item.remarks || "—"}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </section>
+        );
+      })()}
     </div>
   );
 }
