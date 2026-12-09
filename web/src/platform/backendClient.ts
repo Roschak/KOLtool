@@ -385,14 +385,39 @@ interface BackendScrapeItem {
   last_updated_utc: string;
 }
 
+export interface ScraperBudgetStatus {
+  apify_configured: boolean;
+  cache_ttl_hours: number;
+  daily_paid_items_used: number;
+  daily_paid_items_limit: number;
+  daily_paid_items_remaining: number;
+}
+
+export async function backendFetchScraperStatus(
+  session: BackendAuthSession
+): Promise<ScraperBudgetStatus> {
+  const res = await fetch(`${session.baseUrl}/api/scraper/status`, {
+    method: "GET",
+    headers: { Authorization: `Bearer ${session.token}` },
+  });
+  if (res.status === 401) {
+    throw new BackendUnauthorizedError();
+  }
+  if (!res.ok) {
+    throw new Error("Gagal memeriksa status kuota scraper.");
+  }
+  return (await res.json()) as ScraperBudgetStatus;
+}
+
 export async function backendScrapeUrls(
   session: BackendAuthSession,
   campaignName: string,
   urls: string[],
-  options?: { apifyToken?: string; igAccessToken?: string }
+  options?: { apifyToken?: string; igAccessToken?: string; forceRefresh?: boolean }
 ): Promise<{
   items: RawDeliverableInput[];
   duplicatesSkipped: number;
+  budgetStatus?: ScraperBudgetStatus;
 }> {
   // Reuse existing campaign folder on backend matching active folder name
   const listRes = await fetch(`${session.baseUrl}/api/campaigns`, {
@@ -440,6 +465,7 @@ export async function backendScrapeUrls(
       apify_token: options?.apifyToken?.trim() || null,
       ig_access_token: options?.igAccessToken?.trim() || null,
       save_to_campaign: true,
+      force_refresh: options?.forceRefresh === true,
     }),
   });
 
@@ -450,6 +476,7 @@ export async function backendScrapeUrls(
 
   const payload = (await scrapeRes.json()) as {
     duplicates_skipped: number;
+    budget_status?: ScraperBudgetStatus;
     results: BackendScrapeItem[];
   };
 
@@ -475,5 +502,6 @@ export async function backendScrapeUrls(
   return {
     items,
     duplicatesSkipped: payload.duplicates_skipped,
+    budgetStatus: payload.budget_status,
   };
 }

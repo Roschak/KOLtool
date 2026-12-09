@@ -28,7 +28,7 @@ from .cleanup_worker import retention_worker_loop, run_retention_cleanup
 from .db import utc_iso
 from .env_loader import load_env_file
 from .repository import get_repository
-from .scraper_service import normalize_post_url, scrape_batch
+from .scraper_service import get_scraper_budget_status, normalize_post_url, scrape_batch
 from .supabase_client import ensure_supabase_bucket_exists, load_supabase_config
 
 load_env_file()
@@ -117,6 +117,7 @@ class ScrapeBatchBody(BaseModel):
     ig_access_token: str | None = None
     ig_media_ids: dict[str, str] | None = None
     save_to_campaign: bool = True
+    force_refresh: bool = False
 
 
 def _allowed_origins() -> list[str]:
@@ -464,6 +465,12 @@ def create_app(db_path: Path | None = None) -> FastAPI:
             fields["metric_source"] = "Verified Creator Insight (Manual)"
         return repo.patch_deliverable(deliverable_id, fields)
 
+    @app.get("/api/scraper/status")
+    def api_scraper_status(
+        _ctx: Annotated[AuthContext, Depends(require_auth)],
+    ) -> dict[str, Any]:
+        return get_scraper_budget_status()
+
     @app.post("/api/campaigns/{campaign_id}/scrape")
     async def api_scrape_campaign(
         campaign_id: str,
@@ -471,12 +478,15 @@ def create_app(db_path: Path | None = None) -> FastAPI:
         ctx: Annotated[AuthContext, Depends(require_auth)],
     ) -> dict[str, Any]:
         _assert_campaign_owner(campaign_id, ctx.user_id)
+        existing_rows = [] if body.force_refresh else repo.list_deliverables(campaign_id)
 
         results, duplicates_skipped = await scrape_batch(
             urls=body.urls,
             apify_token=body.apify_token,
             ig_access_token=body.ig_access_token,
             ig_media_ids=body.ig_media_ids,
+            existing_deliverables=existing_rows,
+            force_refresh=body.force_refresh,
         )
 
         if body.save_to_campaign and results:
@@ -506,6 +516,7 @@ def create_app(db_path: Path | None = None) -> FastAPI:
         return {
             "scraped_count": len(results),
             "duplicates_skipped": duplicates_skipped,
+            "budget_status": get_scraper_budget_status(),
             "results": [r.to_dict() for r in results],
         }
 

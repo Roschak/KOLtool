@@ -3,18 +3,73 @@ from __future__ import annotations
 import asyncio
 import ipaddress
 import json
+import os
 import re
 import socket
+import time
 from dataclasses import asdict, dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 from urllib.parse import urlparse
 
 import httpx
 
-from .db import utc_iso
+from .db import utc_iso, utc_now
 
 BLOCKED_HOSTS = {"localhost", "metadata.google.internal"}
+_SCRAPE_CACHE: dict[str, tuple[float, "ScrapedMetricResult"]] = {}
+_APIFY_DAILY_USAGE: dict[str, int] = {}
+
+
+def get_effective_apify_token(explicit_token: str | None = None) -> str:
+    return (explicit_token or "").strip() or os.environ.get("APIFY_API_TOKEN", "").strip()
+
+
+def get_apify_cache_ttl_hours() -> int:
+    try:
+        return max(0, int(os.environ.get("APIFY_CACHE_TTL_HOURS", "6") or 6))
+    except ValueError:
+        return 6
+
+
+def get_apify_daily_limit() -> int:
+    try:
+        return max(1, int(os.environ.get("APIFY_MAX_PAID_ITEMS_PER_DAY", "80") or 80))
+    except ValueError:
+        return 80
+
+
+def _today_utc_key() -> str:
+    return utc_now().strftime("%Y-%m-%d")
+
+
+def get_scraper_budget_status() -> dict[str, Any]:
+    day = _today_utc_key()
+    used = _APIFY_DAILY_USAGE.get(day, 0)
+    limit = get_apify_daily_limit()
+    return {
+        "apify_configured": bool(get_effective_apify_token()),
+        "cache_ttl_hours": get_apify_cache_ttl_hours(),
+        "daily_paid_items_used": used,
+        "daily_paid_items_limit": limit,
+        "daily_paid_items_remaining": max(0, limit - used),
+    }
+
+
+def _reserve_apify_budget(requested: int) -> int:
+    day = _today_utc_key()
+    used = _APIFY_DAILY_USAGE.get(day, 0)
+    limit = get_apify_daily_limit()
+    remaining = max(0, limit - used)
+    granted = min(requested, remaining)
+    if granted > 0:
+        _APIFY_DAILY_USAGE[day] = used + granted
+    return granted
+
+
+def reset_scraper_runtime_state() -> None:
+    _SCRAPE_CACHE.clear()
+    _APIFY_DAILY_USAGE.clear()
 
 
 def is_safe_public_url(raw_url: str) -> tuple[bool, str]:
@@ -514,50 +569,37 @@ async def fetch_instagram_graph_api(
     )
 
 
-async def fetch_instagram_apify(
-    client: httpx.AsyncClient,
-    url: str,
-    apify_token: str,
-) -> ScrapedMetricResult | None:
-    norm_url = normalize_post_url(url)
+def _parse_instagram_apify_item(item: dict[str, Any], raw_url: str, norm_url: str) -> ScrapedMetricResult:
     now_utc = utc_iso()
-    deliverable_type = "IG Reels" if "/reel/" in norm_url.lower() else "IG Post"
-
-    resp = await client.post(
-        "https://api.apify.com/v2/acts/apify~instagram-post-scraper/run-sync-get-dataset-items",
-        params={"token": apify_token},
-        json={"username": [norm_url], "resultsLimit": 1},
-        timeout=45.0,
-    )
-    if resp.status_code >= 400:
-        return None
-    items = resp.json()
-    if not isinstance(items, list) or not items:
-        return None
-
-    item = items[0]
-    username = str(item.get("ownerUsername") or "ig_creator")
+    deliverable_type = "IG Reels" if "/reel/" in norm_url.lower() or "/reels/" in norm_url.lower() else "IG Post"
+    username = str(item.get("ownerUsername") or "ig_creator").strip().lstrip("@")
     views = _to_int_or_none(item.get("videoPlayCount") or item.get("videoViewCount"))
-    likes = _to_int_or_none(item.get("likesCount"))
+    # Apify returns -1 or None when IG creator hides likes count
+    raw_likes = item.get("likesCount")
+    likes = None if raw_likes == -1 else _to_int_or_none(raw_likes)
     comments = _to_int_or_none(item.get("commentsCount"))
-    shares = _to_int_or_none(item.get("sharesCount"))
+    shares = _to_int_or_none(item.get("sharesCount") or item.get("reshareCount"))
     saves = _to_int_or_none(item.get("savesCount"))
     ts = str(item.get("timestamp") or "")
     post_date = ts[:10] if len(ts) >= 10 else None
 
     hidden_likes = likes is None
-    remarks = (
-        "Likes disembunyikan (hidden) pada post ini; views/comments diambil melalui Apify."
-        if hidden_likes
-        else ""
-    )
+    if hidden_likes:
+        status = "hidden_metrics"
+        remarks = "Likes disembunyikan (hidden) pada post ini; metrik lain diambil via Apify."
+    elif views is None and deliverable_type == "IG Reels":
+        status = "partial"
+        remarks = ""
+    else:
+        status = "complete"
+        remarks = ""
 
     return ScrapedMetricResult(
         username=username,
-        kol_canonical_name=str(item.get("ownerFullName") or username),
+        kol_canonical_name=str(item.get("ownerFullName") or username).strip(),
         platform="Instagram",
         deliverable_type=deliverable_type,
-        link_post=url,
+        link_post=raw_url,
         normalized_url=norm_url,
         followers=_to_int_or_none(item.get("ownerFollowersCount")),
         actual_views=views,
@@ -566,36 +608,90 @@ async def fetch_instagram_apify(
         shares=shares,
         saves=saves,
         post_date=post_date,
-        metrics_status="hidden_metrics" if hidden_likes else ("complete" if views is not None else "partial"),
-        metric_source="Apify Official Instagram Scraper",
+        metrics_status=status,
+        metric_source="Apify Instagram Scraper (Batch)",
         remarks=remarks,
         last_updated_utc=now_utc,
     )
 
 
-async def fetch_tiktok_apify(
+def _extract_ig_shortcode(url: str) -> str:
+    m = re.search(r"/(?:reel|reels|p|tv)/([A-Za-z0-9_-]+)", url, re.I)
+    return m.group(1) if m else ""
+
+
+async def fetch_instagram_apify_batch(
+    client: httpx.AsyncClient,
+    targets: list[tuple[str, str]],  # (raw_url, norm_url)
+    apify_token: str,
+) -> dict[str, ScrapedMetricResult]:
+    if not targets:
+        return {}
+    code_to_target: dict[str, tuple[str, str]] = {}
+    direct_urls: list[str] = []
+    for raw_url, norm_url in targets:
+        code = _extract_ig_shortcode(norm_url)
+        if code:
+            code_to_target[code] = (raw_url, norm_url)
+            direct_urls.append(f"https://www.instagram.com/p/{code}/")
+
+    if not direct_urls:
+        return {}
+
+    resp = await client.post(
+        "https://api.apify.com/v2/acts/apify~instagram-scraper/run-sync-get-dataset-items",
+        params={"token": apify_token},
+        json={
+            "directUrls": direct_urls,
+            "resultsType": "posts",
+            "resultsLimit": 1,
+        },
+        timeout=90.0,
+    )
+    if resp.status_code >= 400:
+        return {}
+    items = resp.json()
+    if not isinstance(items, list):
+        return {}
+
+    matched: dict[str, ScrapedMetricResult] = {}
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        code = (
+            str(item.get("shortCode") or "")
+            or _extract_ig_shortcode(str(item.get("url") or ""))
+            or _extract_ig_shortcode(str(item.get("inputUrl") or ""))
+        )
+        target = code_to_target.get(code)
+        if not target and len(targets) == 1:
+            target = targets[0]
+        if target:
+            raw_u, norm_u = target
+            matched[norm_u] = _parse_instagram_apify_item(item, raw_u, norm_u)
+    return matched
+
+
+async def fetch_instagram_apify(
     client: httpx.AsyncClient,
     url: str,
     apify_token: str,
 ) -> ScrapedMetricResult | None:
     norm_url = normalize_post_url(url)
-    now_utc = utc_iso()
-    resp = await client.post(
-        "https://api.apify.com/v2/acts/clockworks~tiktok-scraper/run-sync-get-dataset-items",
-        params={"token": apify_token},
-        json={"postURLs": [url], "resultsPerPage": 1},
-        timeout=45.0,
-    )
-    if resp.status_code >= 400:
-        return None
-    items = resp.json()
-    if not isinstance(items, list) or not items:
-        return None
+    batch = await fetch_instagram_apify_batch(client, [(url, norm_url)], apify_token)
+    return batch.get(norm_url)
 
-    item = items[0]
+
+def _extract_tt_video_id(url: str) -> str:
+    m = re.search(r"/video/(\d+)", url)
+    return m.group(1) if m else ""
+
+
+def _parse_apidojo_tiktok_item(item: dict[str, Any], raw_url: str, norm_url: str) -> ScrapedMetricResult:
+    now_utc = utc_iso()
     author = item.get("authorMeta") if isinstance(item.get("authorMeta"), dict) else {}
-    username = str(author.get("name") or "tiktok_creator")
-    canonical = str(author.get("nickName") or username)
+    username = str(author.get("name") or item.get("authorName") or "tiktok_creator").strip()
+    canonical = str(author.get("nickName") or username).strip()
     views = _to_int_or_none(item.get("playCount"))
     likes = _to_int_or_none(item.get("diggCount"))
     comments = _to_int_or_none(item.get("commentCount"))
@@ -612,7 +708,7 @@ async def fetch_tiktok_apify(
         kol_canonical_name=canonical,
         platform="TikTok",
         deliverable_type="TikTok",
-        link_post=url,
+        link_post=raw_url,
         normalized_url=norm_url,
         followers=_to_int_or_none(author.get("fans")),
         actual_views=views,
@@ -622,58 +718,176 @@ async def fetch_tiktok_apify(
         saves=saves,
         post_date=post_date,
         metrics_status="complete" if views is not None else "partial",
-        metric_source="Apify TikTok Scraper",
+        metric_source="Apidojo TikTok Scraper (Batch)",
         remarks="",
         last_updated_utc=now_utc,
     )
 
 
-async def scrape_single_url(
+async def fetch_tiktok_apify_batch(
+    client: httpx.AsyncClient,
+    targets: list[tuple[str, str, str]],  # (raw_url, norm_url, resolved_url)
+    apify_token: str,
+) -> dict[str, ScrapedMetricResult]:
+    if not targets:
+        return {}
+    start_urls = [resolved or raw for raw, _, resolved in targets]
+    resp = await client.post(
+        "https://api.apify.com/v2/acts/apidojo~tiktok-scraper/run-sync-get-dataset-items",
+        params={"token": apify_token},
+        json={
+            "startUrls": start_urls,
+            "maxItems": len(targets),
+            "includeSearchKeywords": False,
+        },
+        timeout=90.0,
+    )
+    if resp.status_code >= 400:
+        return {}
+    items = resp.json()
+    if not isinstance(items, list):
+        return {}
+
+    id_to_target: dict[str, tuple[str, str]] = {}
+    for raw_u, norm_u, resolved_u in targets:
+        vid = _extract_tt_video_id(resolved_u or norm_u)
+        if vid:
+            id_to_target[vid] = (raw_u, norm_u)
+
+    matched: dict[str, ScrapedMetricResult] = {}
+    for idx, item in enumerate(items):
+        if not isinstance(item, dict):
+            continue
+        vid = str(item.get("id") or "") or _extract_tt_video_id(str(item.get("webVideoUrl") or ""))
+        target = id_to_target.get(vid)
+        if not target and idx < len(targets):
+            target = (targets[idx][0], targets[idx][1])
+        if target:
+            raw_u, norm_u = target
+            matched[norm_u] = _parse_apidojo_tiktok_item(item, raw_u, norm_u)
+    return matched
+
+
+async def fetch_tiktok_apify(
     client: httpx.AsyncClient,
     url: str,
-    apify_token: str | None = None,
+    apify_token: str,
+) -> ScrapedMetricResult | None:
+    norm_url = normalize_post_url(url)
+    batch = await fetch_tiktok_apify_batch(client, [(url, norm_url, url)], apify_token)
+    return batch.get(norm_url)
+
+
+async def _try_free_single_url(
+    client: httpx.AsyncClient,
+    url: str,
     ig_access_token: str | None = None,
     ig_media_id: str | None = None,
-) -> ScrapedMetricResult:
+) -> tuple[ScrapedMetricResult, str]:
+    """
+    Free-First extraction layer (0 Apify credit). Returns (result, resolved_url).
+    """
     norm_url = normalize_post_url(url)
     platform = detect_platform(norm_url)
     now_utc = utc_iso()
 
     is_safe, reason = is_safe_public_url(norm_url)
     if not is_safe:
-        return ScrapedMetricResult(
-            username="blocked",
-            kol_canonical_name="blocked",
-            platform=platform,
-            deliverable_type="Content",
-            link_post=url,
-            normalized_url=norm_url,
-            followers=None,
-            actual_views=None,
-            likes=None,
-            comments=None,
-            shares=None,
-            saves=None,
-            post_date=None,
-            metrics_status="unavailable",
-            metric_source="SSRF Security Guard",
-            remarks=reason,
-            last_updated_utc=now_utc,
+        return (
+            ScrapedMetricResult(
+                username="blocked",
+                kol_canonical_name="blocked",
+                platform=platform,
+                deliverable_type="Content",
+                link_post=url,
+                normalized_url=norm_url,
+                followers=None,
+                actual_views=None,
+                likes=None,
+                comments=None,
+                shares=None,
+                saves=None,
+                post_date=None,
+                metrics_status="unavailable",
+                metric_source="SSRF Security Guard",
+                remarks=reason,
+                last_updated_utc=now_utc,
+            ),
+            url,
         )
 
     if platform == "TikTok":
-        if apify_token:
-            try:
-                apify_tt = await fetch_tiktok_apify(client, url, apify_token)
-                if apify_tt is not None:
-                    return apify_tt
-            except Exception:
-                pass
-
+        resolved_url = url
         try:
             resp = await client.get(url, headers=REQUEST_HEADERS, follow_redirects=True, timeout=20.0)
+            resolved_url = str(resp.url)
             if resp.status_code >= 400:
-                return ScrapedMetricResult(
+                return (
+                    ScrapedMetricResult(
+                        username="tiktok_creator",
+                        kol_canonical_name="tiktok_creator",
+                        platform="TikTok",
+                        deliverable_type="TikTok",
+                        link_post=url,
+                        normalized_url=norm_url,
+                        followers=None,
+                        actual_views=None,
+                        likes=None,
+                        comments=None,
+                        shares=None,
+                        saves=None,
+                        post_date=None,
+                        metrics_status="unavailable",
+                        metric_source="TikTok public request",
+                        remarks=f"HTTP {resp.status_code} saat mengakses URL TikTok.",
+                        last_updated_utc=now_utc,
+                    ),
+                    resolved_url,
+                )
+            parsed_tt = parse_tiktok_rehydration_html(resp.text, url)
+            if parsed_tt.metrics_status == "unavailable" and (
+                "SlardarWAF" in resp.text or "slardarClient" in resp.text
+            ):
+                fallback_user = parsed_tt.username
+                try:
+                    oe = await client.get(
+                        "https://www.tiktok.com/oembed",
+                        params={"url": resolved_url},
+                        timeout=10.0,
+                    )
+                    if oe.status_code == 200:
+                        oe_data = oe.json()
+                        fallback_user = str(
+                            oe_data.get("author_unique_id") or oe_data.get("author_name") or fallback_user
+                        )
+                except Exception:
+                    pass
+                return (
+                    ScrapedMetricResult(
+                        username=fallback_user,
+                        kol_canonical_name=fallback_user,
+                        platform="TikTok",
+                        deliverable_type="TikTok",
+                        link_post=url,
+                        normalized_url=norm_url,
+                        followers=None,
+                        actual_views=None,
+                        likes=None,
+                        comments=None,
+                        shares=None,
+                        saves=None,
+                        post_date=None,
+                        metrics_status="unavailable",
+                        metric_source="TikTok public WAF (anti-bot)",
+                        remarks="TikTok mengaktifkan verifikasi WAF/anti-bot pada request ini.",
+                        last_updated_utc=now_utc,
+                    ),
+                    resolved_url,
+                )
+            return parsed_tt, resolved_url
+        except Exception as exc:
+            return (
+                ScrapedMetricResult(
                     username="tiktok_creator",
                     kol_canonical_name="tiktok_creator",
                     platform="TikTok",
@@ -689,32 +903,21 @@ async def scrape_single_url(
                     post_date=None,
                     metrics_status="unavailable",
                     metric_source="TikTok public request",
-                    remarks=f"HTTP {resp.status_code} saat mengakses URL TikTok.",
+                    remarks=f"Gagal menghubungi TikTok: {exc}",
                     last_updated_utc=now_utc,
-                )
-            parsed_tt = parse_tiktok_rehydration_html(resp.text, url)
-            if parsed_tt.metrics_status == "unavailable" and (
-                "SlardarWAF" in resp.text or "slardarClient" in resp.text
-            ):
-                fallback_user = parsed_tt.username
-                try:
-                    oe = await client.get(
-                        "https://www.tiktok.com/oembed",
-                        params={"url": str(resp.url)},
-                        timeout=10.0,
-                    )
-                    if oe.status_code == 200:
-                        oe_data = oe.json()
-                        fallback_user = str(
-                            oe_data.get("author_unique_id") or oe_data.get("author_name") or fallback_user
-                        )
-                except Exception:
-                    pass
-                return ScrapedMetricResult(
-                    username=fallback_user,
-                    kol_canonical_name=fallback_user,
-                    platform="TikTok",
-                    deliverable_type="TikTok",
+                ),
+                resolved_url,
+            )
+
+    if platform == "Instagram":
+        code_match = re.search(r"/(?:reel|reels|p|tv)/([A-Za-z0-9_-]+)", urlparse(norm_url).path, re.I)
+        if not code_match:
+            return (
+                ScrapedMetricResult(
+                    username="ig_creator",
+                    kol_canonical_name="ig_creator",
+                    platform="Instagram",
+                    deliverable_type="IG Content",
                     link_post=url,
                     normalized_url=norm_url,
                     followers=None,
@@ -725,72 +928,21 @@ async def scrape_single_url(
                     saves=None,
                     post_date=None,
                     metrics_status="unavailable",
-                    metric_source="TikTok public WAF (anti-bot)",
-                    remarks="TikTok mengaktifkan verifikasi WAF/anti-bot pada request ini. Masukkan Apify API Token atau import Excel/CSV.",
+                    metric_source="URL Check (Bukan Link Post/Reel)",
+                    remarks="URL ini mengarah ke beranda/feed/profil Instagram, bukan link postingan spesifik (/reel/KODE atau /p/KODE).",
                     last_updated_utc=now_utc,
-                )
-            return parsed_tt
-        except Exception as exc:
-            return ScrapedMetricResult(
-                username="tiktok_creator",
-                kol_canonical_name="tiktok_creator",
-                platform="TikTok",
-                deliverable_type="TikTok",
-                link_post=url,
-                normalized_url=norm_url,
-                followers=None,
-                actual_views=None,
-                likes=None,
-                comments=None,
-                shares=None,
-                saves=None,
-                post_date=None,
-                metrics_status="unavailable",
-                metric_source="TikTok public request",
-                remarks=f"Gagal menghubungi TikTok: {exc}",
-                last_updated_utc=now_utc,
-            )
-
-    if platform == "Instagram":
-        code_match = re.search(r"/(?:reel|reels|p|tv)/([A-Za-z0-9_-]+)", urlparse(norm_url).path, re.I)
-        if not code_match:
-            return ScrapedMetricResult(
-                username="ig_creator",
-                kol_canonical_name="ig_creator",
-                platform="Instagram",
-                deliverable_type="IG Content",
-                link_post=url,
-                normalized_url=norm_url,
-                followers=None,
-                actual_views=None,
-                likes=None,
-                comments=None,
-                shares=None,
-                saves=None,
-                post_date=None,
-                metrics_status="unavailable",
-                metric_source="URL Check (Bukan Link Post/Reel)",
-                remarks="URL ini mengarah ke beranda/feed/profil Instagram, bukan link postingan spesifik (/reel/KODE atau /p/KODE).",
-                last_updated_utc=now_utc,
+                ),
+                url,
             )
 
         shortcode = code_match.group(1)
 
         if ig_access_token and ig_media_id:
             try:
-                return await fetch_instagram_graph_api(client, url, ig_media_id, ig_access_token)
+                return await fetch_instagram_graph_api(client, url, ig_media_id, ig_access_token), url
             except Exception:
                 pass
 
-        if apify_token:
-            try:
-                apify_res = await fetch_instagram_apify(client, url, apify_token)
-                if apify_res is not None:
-                    return apify_res
-            except Exception:
-                pass
-
-        # Waterfall inspired by postaddictme/instagram-php-scraper (?__a=1&__d=dis -> embed -> HTML meta)
         json_url = f"https://www.instagram.com/p/{shortcode}/?__a=1&__d=dis"
         ig_rate_limited = False
         try:
@@ -805,7 +957,7 @@ async def scrape_single_url(
             elif resp_json.status_code == 200 and "json" in resp_json.headers.get("content-type", ""):
                 parsed_json = parse_instagram_web_json(resp_json.json(), url)
                 if parsed_json is not None:
-                    return parsed_json
+                    return parsed_json, url
         except Exception:
             pass
 
@@ -824,15 +976,43 @@ async def scrape_single_url(
                     or parsed_embed.actual_views is not None
                     or parsed_embed.username != "ig_creator"
                 ):
-                    return parsed_embed
+                    return parsed_embed, url
         except Exception:
             pass
 
-        return ScrapedMetricResult(
-            username="ig_creator",
-            kol_canonical_name="ig_creator",
-            platform="Instagram",
-            deliverable_type="IG Reels" if "/reel/" in norm_url.lower() else "IG Post",
+        return (
+            ScrapedMetricResult(
+                username="ig_creator",
+                kol_canonical_name="ig_creator",
+                platform="Instagram",
+                deliverable_type="IG Reels" if "/reel/" in norm_url.lower() else "IG Post",
+                link_post=url,
+                normalized_url=norm_url,
+                followers=None,
+                actual_views=None,
+                likes=None,
+                comments=None,
+                shares=None,
+                saves=None,
+                post_date=None,
+                metrics_status="unavailable",
+                metric_source="Instagram Web/Embed (429/Login Gate)" if ig_rate_limited else "Instagram public embed",
+                remarks=(
+                    "Meta membatasi akses publik anonim (HTTP 429 / Login Wall)."
+                    if ig_rate_limited
+                    else "Meta tidak menampilkan data publik pada post ini tanpa login/token."
+                ),
+                last_updated_utc=now_utc,
+            ),
+            url,
+        )
+
+    return (
+        ScrapedMetricResult(
+            username="creator",
+            kol_canonical_name="creator",
+            platform=platform,
+            deliverable_type="Content",
             link_post=url,
             normalized_url=norm_url,
             followers=None,
@@ -843,34 +1023,97 @@ async def scrape_single_url(
             saves=None,
             post_date=None,
             metrics_status="unavailable",
-            metric_source="Instagram Web/Embed (429/Login Gate)" if ig_rate_limited else "Instagram public embed",
-            remarks=(
-                "Meta membatasi akses publik anonim (HTTP 429 / Login Wall pada endpoint __a=1 & embed). Masukkan Apify API Token, IG Graph API Token kreator, atau Verifikasi Manual."
-                if ig_rate_limited
-                else "Meta tidak menampilkan data publik pada post ini tanpa login. Gunakan Apify API Token, IG Graph API Token kreator, atau Verifikasi Manual."
-            ),
+            metric_source="Unsupported public scraper",
+            remarks="Platform belum didukung untuk auto-scrape; silakan input via Excel/CSV atau Edit Manual.",
             last_updated_utc=now_utc,
-        )
-
-    return ScrapedMetricResult(
-        username="creator",
-        kol_canonical_name="creator",
-        platform=platform,
-        deliverable_type="Content",
-        link_post=url,
-        normalized_url=norm_url,
-        followers=None,
-        actual_views=None,
-        likes=None,
-        comments=None,
-        shares=None,
-        saves=None,
-        post_date=None,
-        metrics_status="unavailable",
-        metric_source="Unsupported public scraper",
-        remarks="Platform belum didukung untuk auto-scrape; silakan input via Excel/CSV atau Edit Manual.",
-        last_updated_utc=now_utc,
+        ),
+        url,
     )
+
+
+async def scrape_single_url(
+    client: httpx.AsyncClient,
+    url: str,
+    apify_token: str | None = None,
+    ig_access_token: str | None = None,
+    ig_media_id: str | None = None,
+) -> ScrapedMetricResult:
+    free_res, resolved_url = await _try_free_single_url(
+        client, url, ig_access_token=ig_access_token, ig_media_id=ig_media_id
+    )
+    eff_token = get_effective_apify_token(apify_token)
+    if not eff_token:
+        return free_res
+    if free_res.metric_source in ("SSRF Security Guard", "URL Check (Bukan Link Post/Reel)"):
+        return free_res
+
+    norm_url = normalize_post_url(url)
+    needs_tt = free_res.platform == "TikTok" and free_res.actual_views is None
+    needs_ig = free_res.platform == "Instagram" and (
+        free_res.metrics_status == "unavailable" or free_res.actual_views is None
+    )
+    if needs_tt and _reserve_apify_budget(1) == 1:
+        res_map = await fetch_tiktok_apify_batch(client, [(url, norm_url, resolved_url)], eff_token)
+        if norm_url in res_map:
+            return res_map[norm_url]
+    elif needs_ig and _reserve_apify_budget(1) == 1:
+        res_map = await fetch_instagram_apify_batch(client, [(url, norm_url)], eff_token)
+        if norm_url in res_map:
+            return res_map[norm_url]
+    return free_res
+
+
+def _lookup_fresh_cached_result(
+    norm_url: str,
+    db_by_url: dict[str, dict[str, Any]],
+    ttl_seconds: int,
+) -> ScrapedMetricResult | None:
+    if ttl_seconds <= 0:
+        return None
+    mem = _SCRAPE_CACHE.get(norm_url)
+    if mem and (time.monotonic() - mem[0]) <= ttl_seconds:
+        cached = mem[1]
+        if cached.metrics_status != "unavailable":
+            src = cached.metric_source
+            return ScrapedMetricResult(
+                **{
+                    **cached.to_dict(),
+                    "metric_source": src if "(Cache Hemat)" in src else f"{src} (Cache Hemat)",
+                }
+            )
+
+    row = db_by_url.get(norm_url)
+    if not row or str(row.get("metrics_status") or "") == "unavailable":
+        return None
+    ts_str = str(row.get("last_updated_utc") or "")
+    try:
+        dt = datetime.fromisoformat(ts_str.replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        if (utc_now() - dt).total_seconds() <= ttl_seconds:
+            src = str(row.get("metric_source") or "Supabase Cache")
+            return ScrapedMetricResult(
+                username=str(row.get("username") or "creator"),
+                kol_canonical_name=str(row.get("kol_canonical_name") or row.get("username") or "creator"),
+                platform=str(row.get("platform") or detect_platform(norm_url)),
+                deliverable_type=str(row.get("deliverable_type") or "Content"),
+                link_post=str(row.get("link_post") or norm_url),
+                normalized_url=norm_url,
+                followers=_to_int_or_none(row.get("followers")),
+                actual_views=_to_int_or_none(row.get("actual_views")),
+                likes=_to_int_or_none(row.get("likes")),
+                comments=_to_int_or_none(row.get("comments")),
+                shares=_to_int_or_none(row.get("shares")),
+                saves=_to_int_or_none(row.get("saves")),
+                post_date=row.get("post_date"),
+                metrics_status=str(row.get("metrics_status") or "partial"),
+                metric_source=src if "(Cache Hemat)" in src else f"{src} (Cache Hemat)",
+                remarks=str(row.get("remarks") or ""),
+                last_updated_utc=ts_str,
+            )
+    except Exception:
+        return None
+    return None
 
 
 async def scrape_batch(
@@ -878,10 +1121,15 @@ async def scrape_batch(
     apify_token: str | None = None,
     ig_access_token: str | None = None,
     ig_media_ids: dict[str, str] | None = None,
+    existing_deliverables: list[dict[str, Any]] | None = None,
+    force_refresh: bool = False,
 ) -> tuple[list[ScrapedMetricResult], int]:
     """
-    Deduplicates URLs before scraping so each unique post URL is processed once.
-    Returns (results, duplicates_skipped).
+    Cost-optimized batch scraper:
+    1. Deduplicates URLs & checks 6h TTL cache/DB first (0 credit).
+    2. Tries FREE public endpoints first for TikTok & Instagram (0 credit).
+    3. Sends ONLY remaining unavailable/incomplete URLs in a SINGLE Apify batch run per platform,
+       capped strictly to daily credit budget (APIFY_MAX_PAID_ITEMS_PER_DAY).
     """
     seen: set[str] = set()
     unique_urls: list[str] = []
@@ -900,21 +1148,105 @@ async def scrape_batch(
         seen.add(norm)
         unique_urls.append(trimmed)
 
+    ttl_seconds = get_apify_cache_ttl_hours() * 3600
+    db_by_url = {
+        str(r.get("normalized_url") or normalize_post_url(str(r.get("link_post") or ""))): r
+        for r in (existing_deliverables or [])
+        if r.get("normalized_url") or r.get("link_post")
+    }
+
+    eff_token = get_effective_apify_token(apify_token)
+    results_by_norm: dict[str, ScrapedMetricResult] = {}
+    to_fetch_free: list[str] = []
+
+    for u in unique_urls:
+        norm = normalize_post_url(u)
+        if not force_refresh:
+            cached = _lookup_fresh_cached_result(norm, db_by_url, ttl_seconds)
+            if cached is not None:
+                results_by_norm[norm] = cached
+                continue
+        to_fetch_free.append(u)
+
     semaphore = asyncio.Semaphore(4)
     media_lookup = ig_media_ids or {}
 
     async with httpx.AsyncClient() as client:
-        async def _run(u: str) -> ScrapedMetricResult:
+        async def _run_free(u: str) -> tuple[str, ScrapedMetricResult, str]:
             norm = normalize_post_url(u)
             async with semaphore:
-                return await scrape_single_url(
+                res, resolved = await _try_free_single_url(
                     client,
                     u,
-                    apify_token=apify_token,
                     ig_access_token=ig_access_token,
                     ig_media_id=media_lookup.get(norm),
                 )
+                return norm, res, resolved
 
-        results = await asyncio.gather(*(_run(u) for u in unique_urls))
+        free_outputs = await asyncio.gather(*(_run_free(u) for u in to_fetch_free))
 
-    return list(results), duplicates_skipped
+        pending_tt: list[tuple[str, str, str]] = []
+        pending_ig: list[tuple[str, str]] = []
+
+        for norm, res, resolved in free_outputs:
+            results_by_norm[norm] = res
+            if not eff_token or res.metric_source in (
+                "SSRF Security Guard",
+                "URL Check (Bukan Link Post/Reel)",
+            ):
+                continue
+            if res.platform == "TikTok" and res.actual_views is None:
+                pending_tt.append((res.link_post, norm, resolved))
+            elif res.platform == "Instagram" and (
+                res.metrics_status == "unavailable" or res.actual_views is None
+            ):
+                pending_ig.append((res.link_post, norm))
+
+        if eff_token and pending_ig:
+            allowed_ig = _reserve_apify_budget(len(pending_ig))
+            if allowed_ig > 0:
+                try:
+                    ig_map = await fetch_instagram_apify_batch(
+                        client, pending_ig[:allowed_ig], eff_token
+                    )
+                    results_by_norm.update(ig_map)
+                except Exception:
+                    pass
+            for _, norm in pending_ig[allowed_ig:]:
+                cur = results_by_norm[norm]
+                results_by_norm[norm] = ScrapedMetricResult(
+                    **{
+                        **cur.to_dict(),
+                        "remarks": f"{cur.remarks} Batas harian hemat kredit Apify ({get_apify_daily_limit()} item/hari) tercapai.",
+                    }
+                )
+
+        if eff_token and pending_tt:
+            allowed_tt = _reserve_apify_budget(len(pending_tt))
+            if allowed_tt > 0:
+                try:
+                    tt_map = await fetch_tiktok_apify_batch(
+                        client, pending_tt[:allowed_tt], eff_token
+                    )
+                    results_by_norm.update(tt_map)
+                except Exception:
+                    pass
+            for _, norm, _ in pending_tt[allowed_tt:]:
+                cur = results_by_norm[norm]
+                results_by_norm[norm] = ScrapedMetricResult(
+                    **{
+                        **cur.to_dict(),
+                        "remarks": f"{cur.remarks} Batas harian hemat kredit Apify ({get_apify_daily_limit()} item/hari) tercapai.",
+                    }
+                )
+
+    now_mono = time.monotonic()
+    ordered: list[ScrapedMetricResult] = []
+    for u in unique_urls:
+        norm = normalize_post_url(u)
+        final_res = results_by_norm[norm]
+        if final_res.metrics_status != "unavailable":
+            _SCRAPE_CACHE[norm] = (now_mono, final_res)
+        ordered.append(final_res)
+
+    return ordered, duplicates_skipped

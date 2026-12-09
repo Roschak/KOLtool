@@ -11,7 +11,12 @@ import {
 import { useCallback, useEffect, useState } from "react";
 import { formatNumber } from "../core/formatters";
 import type { CampaignDataset, RawDeliverableInput } from "../core/types";
-import { backendScrapeUrls, type BackendAuthSession } from "../platform/backendClient";
+import {
+  backendFetchScraperStatus,
+  backendScrapeUrls,
+  type BackendAuthSession,
+  type ScraperBudgetStatus,
+} from "../platform/backendClient";
 
 interface AutoScraperPageProps {
   session: BackendAuthSession;
@@ -25,10 +30,10 @@ interface AutoScraperPageProps {
 }
 
 const AUTO_INTERVAL_OPTIONS = [
-  { value: 0, label: "Manual (Klik tombol)" },
-  { value: 5, label: "Auto-Scrape tiap 5 menit" },
-  { value: 15, label: "Auto-Scrape tiap 15 menit" },
-  { value: 30, label: "Auto-Scrape tiap 30 menit" },
+  { value: 0, label: "Manual (Paling Hemat Kredit $5)" },
+  { value: 360, label: "Auto-Scrape tiap 6 Jam" },
+  { value: 720, label: "Auto-Scrape tiap 12 Jam" },
+  { value: 1440, label: "Auto-Scrape Harian (24 Jam)" },
 ];
 
 export function AutoScraperPage({
@@ -42,12 +47,26 @@ export function AutoScraperPage({
   const [apifyToken, setApifyToken] = useState("");
   const [igToken, setIgToken] = useState("");
   const [showTokens, setShowTokens] = useState(false);
+  const [forceRefresh, setForceRefresh] = useState(false);
+  const [budgetStatus, setBudgetStatus] = useState<ScraperBudgetStatus | null>(null);
   const [autoIntervalMin, setAutoIntervalMin] = useState<number>(0);
   const [lastRunAt, setLastRunAt] = useState<string | null>(null);
   const [lastResults, setLastResults] = useState<RawDeliverableInput[]>([]);
   const [busy, setBusy] = useState(false);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    void backendFetchScraperStatus(session)
+      .then((st) => {
+        if (!cancelled) setBudgetStatus(st);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [session.token]);
 
   const folderUrls = Array.from(
     new Set(
@@ -76,12 +95,13 @@ export function AutoScraperPage({
       setStatusMsg(null);
       setBusy(true);
       try {
-        const { items, duplicatesSkipped } = await backendScrapeUrls(
+        const { items, duplicatesSkipped, budgetStatus: nextBudget } = await backendScrapeUrls(
           session,
           activeFolderName,
           targetUrls,
-          { apifyToken, igAccessToken: igToken }
+          { apifyToken, igAccessToken: igToken, forceRefresh }
         );
+        if (nextBudget) setBudgetStatus(nextBudget);
         const merged = onScrapedItems(items, "Python Auto-Scraper");
         setLastResults(items);
         setLastRunAt(new Date().toLocaleTimeString("id-ID"));
@@ -104,7 +124,7 @@ export function AutoScraperPage({
         setBusy(false);
       }
     },
-    [session, activeFolderName, urlsText, apifyToken, igToken, onScrapedItems]
+    [session, activeFolderName, urlsText, apifyToken, igToken, forceRefresh, onScrapedItems]
   );
 
   useEffect(() => {
@@ -193,36 +213,66 @@ export function AutoScraperPage({
             ), bukan halaman beranda/feed seperti <code>instagram.com/reels</code>.
           </p>
 
-          <div className="flex flex-col gap-3 rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 sm:flex-row sm:items-center sm:justify-between">
-            <div className="flex flex-wrap items-center gap-2 text-xs">
-              <Clock className="h-4 w-4 text-slate-500" />
-              <span className="font-medium text-slate-700">Mode Auto-Scrape Berkala:</span>
-              <select
-                aria-label="Interval Auto-Scrape"
-                value={autoIntervalMin}
-                onChange={(e) => setAutoIntervalMin(Number(e.target.value))}
-                className="min-h-[36px] rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-800"
+          <div className="flex flex-col gap-3 rounded-xl border border-slate-200 bg-slate-50/70 p-3.5">
+            <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <Clock className="h-4 w-4 text-slate-500" />
+                <span className="font-medium text-slate-700">Mode Auto-Scrape Berkala:</span>
+                <select
+                  aria-label="Interval Auto-Scrape"
+                  value={autoIntervalMin}
+                  onChange={(e) => setAutoIntervalMin(Number(e.target.value))}
+                  className="min-h-[36px] rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-800"
+                >
+                  {AUTO_INTERVAL_OPTIONS.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+                {lastRunAt && (
+                  <span className="text-[11px] text-slate-500">Update terakhir: {lastRunAt}</span>
+                )}
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setShowTokens((v) => !v)}
+                className="text-left text-xs font-medium text-sky-700 hover:text-sky-900"
               >
-                {AUTO_INTERVAL_OPTIONS.map((opt) => (
-                  <option key={opt.value} value={opt.value}>
-                    {opt.label}
-                  </option>
-                ))}
-              </select>
-              {lastRunAt && (
-                <span className="text-[11px] text-slate-500">Update terakhir: {lastRunAt}</span>
-              )}
+                {showTokens
+                  ? "Sembunyikan Token Kustom"
+                  : budgetStatus?.apify_configured
+                    ? "Apify Server Aktif (+ Ganti Token Kustom)"
+                    : "+ Atur Token Apify / IG Graph API (Opsional)"}
+              </button>
             </div>
 
-            <button
-              type="button"
-              onClick={() => setShowTokens((v) => !v)}
-              className="text-left text-xs font-medium text-sky-700 hover:text-sky-900"
-            >
-              {showTokens
-                ? "Sembunyikan Token Apify / IG API"
-                : "+ Atur Token Apify / IG Graph API (Opsional)"}
-            </button>
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200/80 pt-2.5 text-[11px] text-slate-600">
+              <span>
+                Mode Hemat Kredit: TikTok gratis dicoba duluan, URL di-batch 1x run, cache{" "}
+                <strong>{budgetStatus?.cache_ttl_hours ?? 6} jam</strong> aktif
+                {budgetStatus && (
+                  <>
+                    {" "}
+                    · Kuota harian Apify:{" "}
+                    <strong>
+                      {budgetStatus.daily_paid_items_used}/{budgetStatus.daily_paid_items_limit}
+                    </strong>{" "}
+                    item
+                  </>
+                )}
+              </span>
+              <label className="inline-flex cursor-pointer items-center gap-1.5 font-medium text-slate-700">
+                <input
+                  type="checkbox"
+                  checked={forceRefresh}
+                  onChange={(e) => setForceRefresh(e.target.checked)}
+                  className="h-3.5 w-3.5 rounded border-slate-300"
+                />
+                Paksa Refresh (abaikan cache 6 jam)
+              </label>
+            </div>
           </div>
 
           {showTokens && (

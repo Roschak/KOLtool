@@ -16,10 +16,14 @@ from app.env_loader import load_env_file
 from app.main import create_app
 from app.repository import SupabaseRestRepository, get_repository
 from app.scraper_service import (
+    fetch_instagram_apify_batch,
+    fetch_tiktok_apify_batch,
+    get_scraper_budget_status,
     normalize_post_url,
     parse_instagram_embed_html,
     parse_instagram_web_json,
     parse_tiktok_rehydration_html,
+    reset_scraper_runtime_state,
     scrape_batch,
 )
 from app.supabase_client import SupabaseConfig, ensure_supabase_bucket_exists
@@ -875,3 +879,134 @@ def test_scraper_rejects_feed_urls_and_parses_ig_json_and_indonesian() -> None:
     assert res_hidden is not None
     assert res_hidden.likes is None
     assert res_hidden.metrics_status == "hidden_metrics"
+
+
+def test_apify_credit_saver_cache_batching_and_daily_budget(monkeypatch: Any, tmp_path: Path) -> None:
+    reset_scraper_runtime_state()
+    monkeypatch.setenv("APIFY_API_TOKEN", "apify_api_fake_test_only")
+    monkeypatch.setenv("APIFY_CACHE_TTL_HOURS", "6")
+    monkeypatch.setenv("APIFY_MAX_PAID_ITEMS_PER_DAY", "2")
+
+    calls: list[dict[str, Any]] = []
+
+    def mock_apify(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        calls.append({"url": str(request.url), "body": body})
+        if "apify~instagram-scraper" in str(request.url):
+            assert body["resultsLimit"] == 1
+            return httpx.Response(
+                200,
+                json=[
+                    {
+                        "shortCode": "C8BatchTest",
+                        "ownerUsername": "ig_batch_kol",
+                        "ownerFullName": "IG Batch KOL",
+                        "ownerFollowersCount": 51200,
+                        "videoPlayCount": 19432,
+                        "likesCount": -1,
+                        "commentsCount": 88,
+                        "sharesCount": 15,
+                        "timestamp": "2026-12-01T10:00:00Z",
+                    }
+                ],
+            )
+        if "apidojo~tiktok-scraper" in str(request.url):
+            assert body["maxItems"] == 1
+            return httpx.Response(
+                200,
+                json=[
+                    {
+                        "id": "7704648223775886610",
+                        "playCount": 31450,
+                        "diggCount": 912,
+                        "commentCount": 44,
+                        "shareCount": 19,
+                        "collectCount": 27,
+                        "createTime": 1765000000,
+                        "authorMeta": {
+                            "name": "tt_kol",
+                            "nickName": "TikTok KOL",
+                            "fans": 88400,
+                        },
+                    }
+                ],
+            )
+        return httpx.Response(404)
+
+    async def _run_batch_parsers() -> None:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(mock_apify)) as client:
+            ig_map = await fetch_instagram_apify_batch(
+                client,
+                [("https://www.instagram.com/reel/C8BatchTest/", "https://instagram.com/reel/C8BatchTest")],
+                "apify_api_fake_test_only",
+            )
+            ig_item = ig_map["https://instagram.com/reel/C8BatchTest"]
+            assert ig_item.actual_views == 19432
+            assert ig_item.likes is None  # hidden (-1) preserved as null
+            assert ig_item.metrics_status == "hidden_metrics"
+            assert ig_item.followers == 51200
+
+            tt_map = await fetch_tiktok_apify_batch(
+                client,
+                [(
+                    "https://vt.tiktok.com/ZSpdNkbS8/",
+                    "https://tiktok.com/@tt_kol/video/7704648223775886610",
+                    "https://www.tiktok.com/@tt_kol/video/7704648223775886610",
+                )],
+                "apify_api_fake_test_only",
+            )
+            tt_item = tt_map["https://tiktok.com/@tt_kol/video/7704648223775886610"]
+            assert tt_item.actual_views == 31450
+            assert tt_item.saves == 27
+            assert tt_item.followers == 88400
+
+    asyncio.run(_run_batch_parsers())
+    assert len(calls) == 2
+
+    # Fresh existing_deliverables within 6h TTL must reuse DB cache with 0 Apify spend
+    fresh_iso = datetime.now(timezone.utc).isoformat()
+    cached_res, _ = asyncio.run(
+        scrape_batch(
+            ["https://www.instagram.com/reel/C8CachedReel/"],
+            existing_deliverables=[
+                {
+                    "normalized_url": "https://instagram.com/reel/C8CachedReel",
+                    "link_post": "https://www.instagram.com/reel/C8CachedReel/",
+                    "username": "cached_ig",
+                    "kol_canonical_name": "Cached IG",
+                    "platform": "Instagram",
+                    "deliverable_type": "IG Reels",
+                    "followers": 10200,
+                    "actual_views": 5432,
+                    "likes": 321,
+                    "comments": 12,
+                    "shares": 4,
+                    "saves": 9,
+                    "metrics_status": "complete",
+                    "metric_source": "Apify Instagram Scraper (Batch)",
+                    "remarks": "",
+                    "last_updated_utc": fresh_iso,
+                }
+            ],
+            force_refresh=False,
+        )
+    )
+    assert cached_res[0].actual_views == 5432
+    assert "(Cache Hemat)" in cached_res[0].metric_source
+    budget = get_scraper_budget_status()
+    assert budget["apify_configured"] is True
+    assert budget["daily_paid_items_used"] == 0
+    assert budget["daily_paid_items_remaining"] == 2
+
+    # /api/scraper/status must never leak the secret token
+    db_file = tmp_path / "test_budget.db"
+    client = AsgiTestHelper(db_file)
+    register_user("budget@agency.com", "StrongPass!2026", role="agency", db_path=db_file)
+    tok = client.post(
+        "/api/auth/login",
+        json={"email": "budget@agency.com", "password": "StrongPass!2026", "device_id": "dev-b1"},
+    ).json()["token"]
+    status_resp = client.get("/api/scraper/status", headers={"Authorization": f"Bearer {tok}"})
+    assert status_resp.status_code == 200
+    assert status_resp.json()["apify_configured"] is True
+    assert "apify_api_fake_test_only" not in status_resp.text
