@@ -7,11 +7,15 @@ import {
   LayoutDashboard,
   Layers,
   LogOut,
+  Moon,
   ShieldCheck,
+  SlidersHorizontal,
+  Sun,
   Upload,
   Users,
 } from "lucide-react";
 import { lazy, Suspense, useCallback, useEffect, useState } from "react";
+import { DisplaySettingsModal } from "./components/DisplaySettingsModal";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { FilterBar } from "./components/FilterBar";
 import { FolderBar } from "./components/FolderBar";
@@ -35,6 +39,12 @@ import {
 } from "./platform/backendClient";
 import { detectRuntimePlatform, triggerFileDownload } from "./platform/capabilities";
 import { useCampaignStore } from "./store/campaignStore";
+import {
+  DEFAULT_USER_PREFERENCES,
+  resolveEffectiveDark,
+  useUserPreferences,
+  type UserPreferences,
+} from "./store/preferencesStore";
 
 const ImportDataPage = lazy(() =>
   import("./pages/ImportDataPage").then((m) => ({ default: m.ImportDataPage }))
@@ -68,18 +78,32 @@ interface DashboardShellProps {
   session: BackendAuthSession;
   onSessionUpdate: (next: BackendAuthSession) => void;
   onSignedOut: (notice?: string) => void;
+  prefs?: UserPreferences;
+  onUpdatePrefs?: (patch: Partial<UserPreferences>) => void;
+  onResetPrefs?: () => void;
+  onToggleDarkLight?: () => void;
 }
 
 export function DashboardShell({
   session,
   onSessionUpdate,
   onSignedOut,
+  prefs = DEFAULT_USER_PREFERENCES,
+  onUpdatePrefs,
+  onResetPrefs,
+  onToggleDarkLight,
 }: DashboardShellProps) {
-  const [activeTab, setActiveTab] = useState<TabId>("overview");
+  const [activeTab, setActiveTab] = useState<TabId>(() => prefs.defaultTab);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [runtimePlatform] = useState(() => detectRuntimePlatform());
   const [onlyOnlineDevices, setOnlyOnlineDevices] = useState(true);
   const [devices, setDevices] = useState<BackendDeviceInfo[]>(() => session.activeDevices ?? []);
-  const store = useCampaignStore(session.email, session);
+  const store = useCampaignStore(
+    session.email,
+    session,
+    prefs.realtimeSyncSec * 1000
+  );
+  const isDarkActive = resolveEffectiveDark(prefs.theme);
 
   const refreshDevices = useCallback(
     async (onlineOnlyVal = onlyOnlineDevices) => {
@@ -215,6 +239,28 @@ export function DashboardShell({
             {session.connectedCount}/{session.maxDevices} device · {session.onlineCount} online ·{" "}
             {runtimePlatform}
           </p>
+          <div className="grid grid-cols-2 gap-2">
+            {onToggleDarkLight && (
+              <button
+                type="button"
+                onClick={onToggleDarkLight}
+                className="inline-flex min-h-[34px] items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
+              >
+                {isDarkActive ? <Sun className="h-3.5 w-3.5 text-amber-500" /> : <Moon className="h-3.5 w-3.5" />}
+                {isDarkActive ? "Terang" : "Dark"}
+              </button>
+            )}
+            {onUpdatePrefs && (
+              <button
+                type="button"
+                onClick={() => setSettingsOpen(true)}
+                className="inline-flex min-h-[34px] items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
+              >
+                <SlidersHorizontal className="h-3.5 w-3.5" />
+                Tampilan
+              </button>
+            )}
+          </div>
           <button
             type="button"
             onClick={() => void handleLogout()}
@@ -250,6 +296,33 @@ export function DashboardShell({
             </div>
 
             <div className="no-print flex shrink-0 items-center gap-1.5 sm:gap-2">
+              {onToggleDarkLight && (
+                <button
+                  type="button"
+                  onClick={onToggleDarkLight}
+                  aria-label={isDarkActive ? "Beralih ke Mode Terang" : "Beralih ke Dark Mode"}
+                  title={isDarkActive ? "Mode Terang" : "Dark Mode"}
+                  className="inline-flex min-h-[38px] items-center justify-center rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                >
+                  {isDarkActive ? (
+                    <Sun className="h-3.5 w-3.5 text-amber-500" />
+                  ) : (
+                    <Moon className="h-3.5 w-3.5" />
+                  )}
+                </button>
+              )}
+              {onUpdatePrefs && (
+                <button
+                  type="button"
+                  onClick={() => setSettingsOpen(true)}
+                  aria-label="Pengaturan Tampilan & Kecerahan"
+                  title="Kecerahan, Dark Mode & Pengaturan"
+                  className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                >
+                  <SlidersHorizontal className="h-3.5 w-3.5" />
+                  <span className="hidden md:inline">Tampilan</span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => setActiveTab("guide")}
@@ -366,6 +439,8 @@ export function DashboardShell({
               session={session}
               activeFolderName={store.activeFolder.name}
               currentDataset={store.dataset}
+              defaultPlatform={prefs.defaultScraperPlatform}
+              defaultMaxItems={prefs.defaultScraperMaxItems}
               onScrapedItems={store.appendScrapedDeliverables}
               onNavigateTab={(t) => setActiveTab(t)}
             />
@@ -416,6 +491,16 @@ export function DashboardShell({
         </main>
       </div>
 
+      {onUpdatePrefs && onResetPrefs && (
+        <DisplaySettingsModal
+          open={settingsOpen}
+          prefs={prefs}
+          onUpdate={onUpdatePrefs}
+          onReset={onResetPrefs}
+          onClose={() => setSettingsOpen(false)}
+        />
+      )}
+
       {/* Mobile & iOS Bottom Tab Bar */}
       <nav
         aria-label="Navigasi Mobile"
@@ -453,6 +538,20 @@ export function App() {
     loadSavedBackendSession()
   );
   const [authNotice, setAuthNotice] = useState<string | null>(null);
+  const { prefs, updatePrefs, resetPrefs, toggleDarkLight } = useUserPreferences();
+
+  const dimAlpha =
+    prefs.brightnessPct < 100
+      ? Math.min(0.6, ((100 - prefs.brightnessPct) / 100) * 0.9)
+      : 0;
+  const brightnessStyle =
+    prefs.brightnessPct !== 100
+      ? {
+          backdropFilter: `brightness(${prefs.brightnessPct}%)`,
+          WebkitBackdropFilter: `brightness(${prefs.brightnessPct}%)`,
+          backgroundColor: dimAlpha > 0 ? `rgba(2, 6, 23, ${dimAlpha})` : undefined,
+        }
+      : undefined;
 
   return (
     <ErrorBoundary>
@@ -472,6 +571,17 @@ export function App() {
             setAuthNotice(notice ?? null);
             setSession(null);
           }}
+          prefs={prefs}
+          onUpdatePrefs={updatePrefs}
+          onResetPrefs={resetPrefs}
+          onToggleDarkLight={toggleDarkLight}
+        />
+      )}
+      {brightnessStyle && (
+        <div
+          aria-hidden="true"
+          className="no-print pointer-events-none fixed inset-0 z-[9999]"
+          style={brightnessStyle}
         />
       )}
     </ErrorBoundary>

@@ -16,6 +16,8 @@ import { createSampleCampaignDataset } from "./data/sampleCampaign";
 import { AccountSecurityPage } from "./pages/AccountSecurityPage";
 import { AutoScraperPage } from "./pages/AutoScraperPage";
 import { ContentPerformancePage } from "./pages/ContentPerformancePage";
+import { DisplaySettingsModal } from "./components/DisplaySettingsModal";
+import { DEFAULT_USER_PREFERENCES } from "./store/preferencesStore";
 import { GuidePage } from "./pages/GuidePage";
 import { ImportDataPage } from "./pages/ImportDataPage";
 import { KolPerformancePage } from "./pages/KolPerformancePage";
@@ -172,6 +174,19 @@ describe("UI SSR / Render Smoke Audit (Zero Runtime Exceptions)", () => {
     const guideHtml = renderToString(<GuidePage onNavigate={() => {}} />);
     expect(guideHtml).toContain("Panduan Pemakaian KOL Pulse");
     expect(guideHtml).toContain("Cara Upload / Deploy ke Vercel");
+
+    const settingsHtml = renderToString(
+      <DisplaySettingsModal
+        open={true}
+        prefs={DEFAULT_USER_PREFERENCES}
+        onUpdate={() => {}}
+        onReset={() => {}}
+        onClose={() => {}}
+      />
+    );
+    expect(settingsHtml).toContain("Kecerahan Layar");
+    expect(settingsHtml).toContain("Dark Mode");
+    expect(settingsHtml).toContain("Halaman Awal Setelah Login");
   });
 
   it("validates vercel.json schema and SPA rewrite configuration", () => {

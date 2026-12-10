@@ -28,6 +28,8 @@ interface AutoScraperPageProps {
   session: BackendAuthSession;
   activeFolderName: string;
   currentDataset: CampaignDataset;
+  defaultPlatform?: PlatformScope;
+  defaultMaxItems?: number;
   onScrapedItems: (
     items: RawDeliverableInput[],
     sourceLabel: string
@@ -49,6 +51,8 @@ export function AutoScraperPage({
   session,
   activeFolderName,
   currentDataset,
+  defaultPlatform = "both",
+  defaultMaxItems = 5,
   onScrapedItems,
   onNavigateTab,
 }: AutoScraperPageProps) {
@@ -56,8 +60,8 @@ export function AutoScraperPage({
   const [queryText, setQueryText] = useState(() =>
     currentDataset.config.brandName !== "KOL Campaign" ? currentDataset.config.brandName : ""
   );
-  const [platformScope, setPlatformScope] = useState<PlatformScope>("both");
-  const [maxItems, setMaxItems] = useState<number>(5);
+  const [platformScope, setPlatformScope] = useState<PlatformScope>(defaultPlatform);
+  const [maxItems, setMaxItems] = useState<number>(defaultMaxItems);
   const [showManualUrls, setShowManualUrls] = useState(false);
   const [urlsText, setUrlsText] = useState("");
   const [apifyToken, setApifyToken] = useState("");

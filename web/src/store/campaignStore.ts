@@ -221,7 +221,8 @@ function mapServerFolderToCampaignFolder(
 
 export function useCampaignStore(
   accountScope?: string,
-  backendSession?: BackendAuthSession | null
+  backendSession?: BackendAuthSession | null,
+  syncIntervalMs = REALTIME_SYNC_INTERVAL_MS
 ) {
   const [workspace, setWorkspace] = useState<WorkspaceState>(() =>
     createDefaultWorkspace()
@@ -392,10 +393,13 @@ export function useCampaignStore(
     if (!backendSession?.token || !isHydrated) return;
     void syncFromBackend(true);
 
-    const timer = window.setInterval(() => {
-      if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
-      void syncFromBackend(false);
-    }, REALTIME_SYNC_INTERVAL_MS);
+    const timer =
+      syncIntervalMs > 0
+        ? window.setInterval(() => {
+            if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+            void syncFromBackend(false);
+          }, syncIntervalMs)
+        : null;
 
     const handleWake = () => {
       if (typeof document === "undefined" || document.visibilityState === "visible") {
@@ -406,11 +410,11 @@ export function useCampaignStore(
     document.addEventListener("visibilitychange", handleWake);
 
     return () => {
-      window.clearInterval(timer);
+      if (timer !== null) window.clearInterval(timer);
       window.removeEventListener("focus", handleWake);
       document.removeEventListener("visibilitychange", handleWake);
     };
-  }, [backendSession?.token, isHydrated, syncFromBackend]);
+  }, [backendSession?.token, isHydrated, syncFromBackend, syncIntervalMs]);
 
   const createFolder = useCallback(
     (name: string) => {
