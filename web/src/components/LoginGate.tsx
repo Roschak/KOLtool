@@ -161,7 +161,7 @@ export function LoginGate({ initialNotice, onAuthenticated }: LoginGateProps) {
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               placeholder="nama@perusahaan.com"
-              className="mt-1 min-h-[42px] w-full rounded-lg border border-slate-200 bg-slate-50 px-3 text-xs text-slate-900 focus:border-slate-900 focus:bg-white focus:outline-none"
+              className="mt-1 min-h-[44px] w-full rounded-lg border border-slate-200 bg-slate-50 px-3 text-base text-slate-900 focus:border-slate-900 focus:bg-white focus:outline-none sm:text-xs"
             />
           </label>
 
@@ -174,7 +174,7 @@ export function LoginGate({ initialNotice, onAuthenticated }: LoginGateProps) {
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               placeholder="Masukkan password akun"
-              className="mt-1 min-h-[42px] w-full rounded-lg border border-slate-200 bg-slate-50 px-3 text-xs text-slate-900 focus:border-slate-900 focus:bg-white focus:outline-none"
+              className="mt-1 min-h-[44px] w-full rounded-lg border border-slate-200 bg-slate-50 px-3 text-base text-slate-900 focus:border-slate-900 focus:bg-white focus:outline-none sm:text-xs"
             />
           </label>
 
@@ -185,7 +185,7 @@ export function LoginGate({ initialNotice, onAuthenticated }: LoginGateProps) {
               value={deviceName}
               onChange={(e) => setDeviceName(e.target.value)}
               placeholder="Contoh: Laptop Kantor / HP Admin"
-              className="mt-1 min-h-[40px] w-full rounded-lg border border-slate-200 bg-slate-50 px-3 text-xs text-slate-900 focus:border-slate-900 focus:bg-white focus:outline-none"
+              className="mt-1 min-h-[44px] w-full rounded-lg border border-slate-200 bg-slate-50 px-3 text-base text-slate-900 focus:border-slate-900 focus:bg-white focus:outline-none sm:min-h-[40px] sm:text-xs"
             />
           </label>
 

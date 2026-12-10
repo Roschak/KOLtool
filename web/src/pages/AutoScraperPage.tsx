@@ -79,7 +79,7 @@ export function AutoScraperPage({
       .then((st) => {
         if (!cancelled) setBudgetStatus(st);
       })
-      .catch(() => {});
+      .catch(() => { });
     return () => {
       cancelled = true;
     };
@@ -131,10 +131,10 @@ export function AutoScraperPage({
       }
       setStatusMsg(
         `1-Klik Auto-Scrape selesai: ${res.items.length} konten diambil (${merged.addedCount} baris baru masuk ke folder "${activeFolderName}", ${res.duplicatesSkipped + merged.dedupSkipped} duplikat dicegah).` +
-          (hiddenCount > 0
-            ? ` ${hiddenCount} konten berstatus hidden/parsial — bisa dilengkapi di tab Content.`
-            : "") +
-          (unavailableCount > 0 ? ` ${unavailableCount} konten tidak tersedia secara publik.` : "")
+        (hiddenCount > 0
+          ? ` ${hiddenCount} konten berstatus hidden/parsial — bisa dilengkapi di tab Content.`
+          : "") +
+        (unavailableCount > 0 ? ` ${unavailableCount} konten tidak tersedia secara publik.` : "")
       );
     },
     [activeFolderName, onScrapedItems]
@@ -338,11 +338,10 @@ export function AutoScraperPage({
               <button
                 type="button"
                 onClick={() => setDiscoverMode("keyword")}
-                className={`inline-flex min-h-[34px] items-center gap-1.5 rounded-lg px-3 text-xs font-semibold transition ${
-                  discoverMode === "keyword"
-                    ? "bg-slate-900 text-white"
-                    : "border border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
-                }`}
+                className={`inline-flex min-h-[34px] items-center gap-1.5 rounded-lg px-3 text-xs font-semibold transition ${discoverMode === "keyword"
+                  ? "bg-slate-900 text-white"
+                  : "border border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+                  }`}
               >
                 <Hash className="h-3.5 w-3.5" />
                 Auto-Cari Brand / Hashtag
@@ -355,11 +354,10 @@ export function AutoScraperPage({
                     setQueryText(folderHandles.slice(0, 10).join(", "));
                   }
                 }}
-                className={`inline-flex min-h-[34px] items-center gap-1.5 rounded-lg px-3 text-xs font-semibold transition ${
-                  discoverMode === "usernames"
-                    ? "bg-slate-900 text-white"
-                    : "border border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
-                }`}
+                className={`inline-flex min-h-[34px] items-center gap-1.5 rounded-lg px-3 text-xs font-semibold transition ${discoverMode === "usernames"
+                  ? "bg-slate-900 text-white"
+                  : "border border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+                  }`}
               >
                 <Users className="h-3.5 w-3.5" />
                 Auto dari Username KOL ({folderHandles.length} di folder)
@@ -383,7 +381,7 @@ export function AutoScraperPage({
                         ? "Contoh: cicaplast atau #skincareviral"
                         : "Contoh: suwongsofamily, mattos_fan"
                     }
-                    className="mt-1 min-h-[42px] w-full rounded-lg border border-slate-200 bg-white px-3 text-xs text-slate-900 focus:border-slate-900 focus:outline-none"
+                    className="mt-1 min-h-[44px] w-full rounded-lg border border-slate-200 bg-white px-3 text-base text-slate-900 focus:border-slate-900 focus:outline-none sm:min-h-[42px] sm:text-xs"
                   />
                 </label>
               </div>
@@ -395,7 +393,7 @@ export function AutoScraperPage({
                     aria-label="Platform Scraping"
                     value={platformScope}
                     onChange={(e) => setPlatformScope(e.target.value as PlatformScope)}
-                    className="mt-1 min-h-[42px] w-full rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-800"
+                    className="mt-1 min-h-[44px] w-full rounded-lg border border-slate-200 bg-white px-2.5 text-base font-medium text-slate-800 sm:min-h-[42px] sm:text-xs"
                   >
                     <option value="both">TikTok + Instagram</option>
                     <option value="tiktok">TikTok saja</option>
@@ -411,7 +409,7 @@ export function AutoScraperPage({
                     aria-label="Maksimal Konten"
                     value={maxItems}
                     onChange={(e) => setMaxItems(Number(e.target.value))}
-                    className="mt-1 min-h-[42px] w-full rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-800"
+                    className="mt-1 min-h-[44px] w-full rounded-lg border border-slate-200 bg-white px-2.5 text-base font-medium text-slate-800 sm:min-h-[42px] sm:text-xs"
                   >
                     <option value={3}>3 konten / platform</option>
                     <option value={5}>5 konten / platform (Hemat)</option>
@@ -421,12 +419,12 @@ export function AutoScraperPage({
               </div>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2.5 pt-1">
+            <div className="flex flex-col gap-2 pt-1 sm:flex-row sm:flex-wrap sm:items-center sm:gap-2.5">
               <button
                 type="button"
                 disabled={busy}
                 onClick={() => void handleOneClickAutoDiscover()}
-                className="inline-flex min-h-[44px] items-center gap-2 rounded-lg bg-slate-900 px-5 text-xs font-semibold text-white shadow-sm hover:bg-slate-800 disabled:opacity-50"
+                className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-lg bg-slate-900 px-5 text-xs font-semibold text-white shadow-sm hover:bg-slate-800 disabled:opacity-50 sm:w-auto"
               >
                 {busy ? (
                   <RefreshCw className="h-4 w-4 animate-spin" />
@@ -441,7 +439,7 @@ export function AutoScraperPage({
                   type="button"
                   disabled={busy}
                   onClick={() => void handleOneClickSyncFolder()}
-                  className="inline-flex min-h-[44px] items-center gap-2 rounded-lg border border-sky-300 bg-white px-4 text-xs font-semibold text-sky-900 hover:bg-sky-50 disabled:opacity-50"
+                  className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-lg border border-sky-300 bg-white px-4 text-xs font-semibold text-sky-900 hover:bg-sky-50 disabled:opacity-50 sm:w-auto"
                 >
                   <FolderSync className="h-4 w-4 text-sky-700" />
                   1-Klik Sync Folder Aktif ({folderUrls.length || folderHandles.length} item)
@@ -449,7 +447,7 @@ export function AutoScraperPage({
               )}
 
               {lastResults.length > 0 && (
-                <>
+                <div className="grid grid-cols-2 gap-2 sm:flex sm:items-center">
                   <button
                     type="button"
                     onClick={() => onNavigateTab("overview")}
@@ -464,7 +462,7 @@ export function AutoScraperPage({
                   >
                     Tab Content (Detail / Manual IG)
                   </button>
-                </>
+                </div>
               )}
             </div>
           </div>
@@ -553,7 +551,7 @@ export function AutoScraperPage({
                   value={apifyToken}
                   onChange={(e) => setApifyToken(e.target.value)}
                   placeholder="apify_api_..."
-                  className="mt-1 min-h-[40px] w-full rounded-lg border border-slate-200 px-3 text-xs"
+                  className="mt-1 min-h-[44px] w-full rounded-lg border border-slate-200 px-3 text-base sm:min-h-[40px] sm:text-xs"
                 />
               </label>
               <label className="text-xs">
@@ -565,7 +563,7 @@ export function AutoScraperPage({
                   value={igToken}
                   onChange={(e) => setIgToken(e.target.value)}
                   placeholder="EAAB..."
-                  className="mt-1 min-h-[40px] w-full rounded-lg border border-slate-200 px-3 text-xs"
+                  className="mt-1 min-h-[44px] w-full rounded-lg border border-slate-200 px-3 text-base sm:min-h-[40px] sm:text-xs"
                 />
               </label>
             </div>
@@ -584,13 +582,13 @@ export function AutoScraperPage({
                 placeholder={
                   "https://www.tiktok.com/@username/video/...\nhttps://www.instagram.com/reel/..."
                 }
-                className="w-full rounded-lg border border-slate-200 bg-white p-3 font-mono text-xs text-slate-900 focus:border-slate-900 focus:outline-none"
+                className="w-full rounded-lg border border-slate-200 bg-white p-3 font-mono text-base text-slate-900 focus:border-slate-900 focus:outline-none sm:text-xs"
               />
               <button
                 type="button"
                 disabled={busy}
                 onClick={() => void handleManualUrlScrape()}
-                className="min-h-[38px] rounded-lg border border-slate-300 bg-white px-4 text-xs font-semibold text-slate-800 hover:bg-slate-100 disabled:opacity-50"
+                className="min-h-[44px] w-full rounded-lg border border-slate-300 bg-white px-4 text-xs font-semibold text-slate-800 hover:bg-slate-100 disabled:opacity-50 sm:min-h-[38px] sm:w-auto"
               >
                 Scrap URL Manual
               </button>
@@ -629,20 +627,19 @@ export function AutoScraperPage({
             : lastResults.filter((it) => resolveItemTier(it) === tierFilter);
 
         return (
-          <section className="rounded-xl border border-slate-200 bg-white p-5">
+          <section className="rounded-xl border border-slate-200 bg-white p-4 sm:p-5">
             <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
               <h3 className="text-sm font-semibold text-slate-900">
                 Hasil Auto-Scrape Terbaru ({visibleResults.length} dari {lastResults.length} Konten — Nilai Real Apa Adanya)
               </h3>
-              <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+              <div className="no-scrollbar flex items-center gap-1.5 overflow-x-auto pb-1 text-[11px] sm:flex-wrap sm:overflow-visible sm:pb-0">
                 <button
                   type="button"
                   onClick={() => setTierFilter("ALL")}
-                  className={`rounded-md px-2.5 py-1 font-semibold transition ${
-                    tierFilter === "ALL"
-                      ? "bg-slate-900 text-white"
-                      : "bg-slate-100 text-slate-700 hover:bg-slate-200"
-                  }`}
+                  className={`min-h-[34px] shrink-0 rounded-md px-2.5 py-1 font-semibold transition sm:min-h-0 ${tierFilter === "ALL"
+                    ? "bg-slate-900 text-white"
+                    : "bg-slate-100 text-slate-700 hover:bg-slate-200"
+                    }`}
                 >
                   Semua ({lastResults.length})
                 </button>
@@ -651,18 +648,90 @@ export function AutoScraperPage({
                     key={t}
                     type="button"
                     onClick={() => setTierFilter((cur) => (cur === t ? "ALL" : t))}
-                    className={`rounded-md px-2.5 py-1 font-semibold transition ${
-                      tierFilter === t
-                        ? "bg-slate-900 text-white"
-                        : "bg-slate-100 text-slate-700 hover:bg-slate-200"
-                    }`}
+                    className={`min-h-[34px] shrink-0 rounded-md px-2.5 py-1 font-semibold transition sm:min-h-0 ${tierFilter === t
+                      ? "bg-slate-900 text-white"
+                      : "bg-slate-100 text-slate-700 hover:bg-slate-200"
+                      }`}
                   >
                     {t === "MACRO" || t === "MEGA" ? `${t} (Big)` : t}: {tierCounts[t]}
                   </button>
                 ))}
               </div>
             </div>
-            <div className="mt-3 overflow-x-auto">
+
+            {/* Mobile Card List (HP Friendly) */}
+            <div className="mt-3 space-y-2.5 md:hidden">
+              {visibleResults.map((item, idx) => (
+                <article
+                  key={`mob-${item.linkPost ?? idx}-${idx}`}
+                  className="space-y-2.5 rounded-xl border border-slate-200 bg-slate-50/50 p-3.5 text-xs"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <p className="truncate text-sm font-bold text-slate-900">@{item.username}</p>
+                        <TierBadge tier={resolveItemTier(item)} showSizeHint />
+                      </div>
+                      <p className="mt-0.5 text-[11px] text-slate-500">
+                        {item.platform} · {item.deliverableType}
+                      </p>
+                    </div>
+                    {safeExternalUrl(item.linkPost) && (
+                      <a
+                        href={safeExternalUrl(item.linkPost)!}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex min-h-[36px] shrink-0 items-center gap-1 rounded-lg border border-sky-200 bg-sky-50 px-2.5 text-[11px] font-semibold text-sky-800 hover:bg-sky-100"
+                      >
+                        Buka Link <ExternalLink className="h-3 w-3" />
+                      </a>
+                    )}
+                  </div>
+
+                  <div className="grid grid-cols-3 gap-2 rounded-lg border border-slate-200/80 bg-white p-2.5 tabular-nums">
+                    <div>
+                      <p className="text-[10px] text-slate-400">Followers</p>
+                      <p className="font-semibold text-slate-900">{formatNumber(item.followers)}</p>
+                    </div>
+                    <div>
+                      <p className="text-[10px] text-slate-400">Views</p>
+                      <p className="font-bold text-slate-900">{formatNumber(item.actualViews)}</p>
+                    </div>
+                    <div>
+                      <p className="text-[10px] text-slate-400">Likes</p>
+                      <p className="font-semibold text-slate-900">{formatNumber(item.likes)}</p>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap gap-3 text-[11px] text-slate-600 tabular-nums">
+                    <span>Comments: {formatNumber(item.comments)}</span>
+                    <span>Shares: {formatNumber(item.shares)}</span>
+                    <span>Saves: {formatNumber(item.saves)}</span>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                    <span
+                      className={`inline-block rounded px-2 py-0.5 text-[10px] font-semibold ${item.metricsStatus === "complete"
+                        ? "bg-emerald-100 text-emerald-800"
+                        : item.metricsStatus === "partial" ||
+                          item.metricsStatus === "hidden_metrics"
+                          ? "bg-amber-100 text-amber-800"
+                          : "bg-slate-100 text-slate-700"
+                        }`}
+                    >
+                      {item.metricsStatus}
+                    </span>
+                    <span className="text-slate-500">{item.metricSource}</span>
+                  </div>
+                  {item.remarks && (
+                    <p className="text-[11px] leading-relaxed text-slate-600">{item.remarks}</p>
+                  )}
+                </article>
+              ))}
+            </div>
+
+            {/* Desktop Table */}
+            <div className="mt-3 hidden overflow-x-auto md:block">
               <table className="min-w-full divide-y divide-slate-200 text-left text-xs">
                 <thead className="bg-slate-50 text-[11px] font-semibold uppercase text-slate-500">
                   <tr>
@@ -723,14 +792,13 @@ export function AutoScraperPage({
                       </td>
                       <td className="px-3 py-2">
                         <span
-                          className={`inline-block rounded px-2 py-0.5 text-[10px] font-semibold ${
-                            item.metricsStatus === "complete"
-                              ? "bg-emerald-100 text-emerald-800"
-                              : item.metricsStatus === "partial" ||
-                                  item.metricsStatus === "hidden_metrics"
-                                ? "bg-amber-100 text-amber-800"
-                                : "bg-slate-100 text-slate-700"
-                          }`}
+                          className={`inline-block rounded px-2 py-0.5 text-[10px] font-semibold ${item.metricsStatus === "complete"
+                            ? "bg-emerald-100 text-emerald-800"
+                            : item.metricsStatus === "partial" ||
+                              item.metricsStatus === "hidden_metrics"
+                              ? "bg-amber-100 text-amber-800"
+                              : "bg-slate-100 text-slate-700"
+                            }`}
                         >
                           {item.metricsStatus}
                         </span>

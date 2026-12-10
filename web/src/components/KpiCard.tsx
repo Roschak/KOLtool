@@ -35,7 +35,7 @@ export function KpiCard({
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
           <p className="text-xs font-medium uppercase tracking-wide text-slate-500">{label}</p>
-          <p className="mt-1.5 truncate text-2xl font-bold tracking-tight text-slate-900 tabular-nums">
+          <p className="mt-1.5 truncate text-xl font-bold tracking-tight text-slate-900 tabular-nums sm:text-2xl">
             {value}
           </p>
           {subValue && (

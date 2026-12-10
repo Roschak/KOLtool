@@ -238,20 +238,20 @@ export function AccountSecurityPage({
               value={currentOwnPass}
               onChange={(e) => setCurrentOwnPass(e.target.value)}
               placeholder="Password saat ini"
-              className="min-h-[40px] rounded-lg border border-slate-200 bg-slate-50 px-3 text-xs"
+              className="min-h-[44px] rounded-lg border border-slate-200 bg-slate-50 px-3 text-base sm:min-h-[40px] sm:text-xs"
             />
             <input
               type="password"
               value={newOwnPass}
               onChange={(e) => setNewOwnPass(e.target.value)}
               placeholder="Password baru (min. 8 char)"
-              className="min-h-[40px] rounded-lg border border-slate-200 bg-slate-50 px-3 text-xs"
+              className="min-h-[44px] rounded-lg border border-slate-200 bg-slate-50 px-3 text-base sm:min-h-[40px] sm:text-xs"
             />
             <button
               type="button"
               disabled={busy}
               onClick={() => void handleChangeOwnPassword()}
-              className="min-h-[40px] rounded-lg bg-slate-900 px-4 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
+              className="min-h-[44px] rounded-lg bg-slate-900 px-4 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50 sm:min-h-[40px]"
             >
               Simpan Password Baru
             </button>
@@ -325,20 +325,20 @@ export function AccountSecurityPage({
               value={newUserEmail}
               onChange={(e) => setNewUserEmail(e.target.value)}
               placeholder="Email akun Agency baru (contoh: team1@agency.com)"
-              className="min-h-[40px] rounded-lg border border-indigo-200 bg-white px-3 text-xs"
+              className="min-h-[44px] rounded-lg border border-indigo-200 bg-white px-3 text-base sm:min-h-[40px] sm:text-xs"
             />
             <input
               type="password"
               value={newUserPass}
               onChange={(e) => setNewUserPass(e.target.value)}
               placeholder="Password awal (min. 8 karakter)"
-              className="min-h-[40px] rounded-lg border border-indigo-200 bg-white px-3 text-xs"
+              className="min-h-[44px] rounded-lg border border-indigo-200 bg-white px-3 text-base sm:min-h-[40px] sm:text-xs"
             />
             <button
               type="button"
               disabled={busy}
               onClick={() => void handleCreateAgencyAccount()}
-              className="min-h-[40px] rounded-lg bg-indigo-700 px-4 text-xs font-semibold text-white hover:bg-indigo-800 disabled:opacity-50"
+              className="min-h-[44px] rounded-lg bg-indigo-700 px-4 text-xs font-semibold text-white hover:bg-indigo-800 disabled:opacity-50 sm:min-h-[40px]"
             >
               + Buat Akun Agency
             </button>

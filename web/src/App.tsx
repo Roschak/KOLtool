@@ -169,7 +169,7 @@ export function DashboardShell({
   const isSampleDemo = store.dataset.sourceFileName.startsWith("Simulasi");
 
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-900 lg:flex">
+    <div className="min-h-screen overflow-x-clip bg-slate-50 text-slate-900 lg:flex">
       {/* Desktop Sidebar */}
       <aside className="no-print hidden lg:sticky lg:top-0 lg:flex lg:h-screen lg:w-64 lg:shrink-0 lg:flex-col lg:overflow-y-auto lg:border-r lg:border-slate-200 lg:bg-white">
         <div className="flex h-16 items-center gap-2.5 border-b border-slate-200 px-5">
@@ -249,7 +249,19 @@ export function DashboardShell({
               </p>
             </div>
 
-            <div className="no-print flex items-center gap-2">
+            <div className="no-print flex shrink-0 items-center gap-1.5 sm:gap-2">
+              <button
+                type="button"
+                onClick={() => setActiveTab("guide")}
+                aria-label="Panduan Pemakaian"
+                className={`inline-flex min-h-[38px] items-center justify-center rounded-lg border px-2.5 text-xs font-medium lg:hidden ${
+                  activeTab === "guide"
+                    ? "border-slate-900 bg-slate-900 text-white"
+                    : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+                }`}
+              >
+                <BookOpen className="h-3.5 w-3.5" />
+              </button>
               <button
                 type="button"
                 onClick={() => setActiveTab("account")}
@@ -418,12 +430,15 @@ export function DashboardShell({
                 key={item.id}
                 type="button"
                 onClick={() => setActiveTab(item.id)}
-                className={`flex min-h-[52px] flex-col items-center justify-center gap-0.5 px-1 py-1.5 text-[10px] font-medium transition-colors ${
+                className={`relative flex min-h-[54px] flex-col items-center justify-center gap-0.5 px-1 py-1.5 text-[10px] font-medium transition-transform active:scale-95 ${
                   active ? "text-slate-900" : "text-slate-400 hover:text-slate-700"
                 }`}
               >
+                {active && (
+                  <span className="absolute top-0 h-0.5 w-8 rounded-full bg-slate-900" />
+                )}
                 <Icon className={`h-4 w-4 ${active ? "stroke-[2.2]" : "stroke-[1.75]"}`} />
-                <span>{item.shortLabel}</span>
+                <span className="max-w-full truncate">{item.shortLabel}</span>
               </button>
             );
           })}
