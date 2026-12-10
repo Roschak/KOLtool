@@ -150,6 +150,18 @@ describe("UI SSR / Render Smoke Audit (Zero Runtime Exceptions)", () => {
     expect(accountHtml).toContain("Panel Superadmin");
     expect(accountHtml).toContain("Ganti Password Akun Saya");
 
+    const agencyHtml = renderToString(
+      <AccountSecurityPage
+        session={{ ...MOCK_SUPERADMIN_SESSION, role: "agency", email: "team1@kolpulse.local" }}
+        devices={MOCK_SUPERADMIN_SESSION.activeDevices}
+        onlyOnlineDevices={true}
+        onToggleOnlyOnline={() => {}}
+        onRefreshDevices={async () => {}}
+      />
+    );
+    expect(agencyHtml).not.toContain("Ganti Password Akun Saya");
+    expect(agencyHtml).toContain("Keamanan Password Dikelola Superadmin");
+
     const exportHtml = renderToString(
       <ReportExportPage dataset={ds} overview={overview} onUpdateConfig={() => {}} />
     );

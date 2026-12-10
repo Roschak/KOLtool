@@ -65,6 +65,11 @@ class AsgiTestHelper:
     ) -> httpx.Response:
         return self.request("PATCH", url, json_body=json, headers=headers)
 
+    def put(
+        self, url: str, json: Any = None, headers: dict[str, str] | None = None
+    ) -> httpx.Response:
+        return self.request("PUT", url, json_body=json, headers=headers)
+
     def delete(self, url: str, headers: dict[str, str] | None = None) -> httpx.Response:
         return self.request("DELETE", url, headers=headers)
 
@@ -308,6 +313,45 @@ def test_campaign_folder_isolation_dedup_and_manual_ig_override(tmp_path: Path) 
     assert patched.json()["shares"] == 77
     assert patched.json()["saves"] == 129
     assert patched.json()["metrics_status"] == "verified_manual"
+
+    # Second device logged into the SAME agency account immediately sees folders & updates
+    tok_a_dev2 = client.post(
+        "/api/auth/login",
+        json={"email": "a@agency.com", "password": "Password123!", "device_id": "dev-a-2"},
+    ).json()["token"]
+    hdr_a2 = {"Authorization": f"Bearer {tok_a_dev2}"}
+
+    upd_camp = client.patch(
+        f"/api/campaigns/{f1['id']}",
+        json={"name": "Folder A1 Synced", "budget_idr": 55_000_000},
+        headers=hdr_a,
+    )
+    assert upd_camp.status_code == 200
+    assert upd_camp.json()["name"] == "Folder A1 Synced"
+
+    shared_list = client.get("/api/campaigns", headers=hdr_a2).json()
+    assert any(c["id"] == f1["id"] and c["name"] == "Folder A1 Synced" for c in shared_list)
+
+    rep = client.put(
+        f"/api/campaigns/{f2['id']}/deliverables/replace",
+        json=[
+            {
+                "username": "kol_sync_test",
+                "platform": "TikTok",
+                "link_post": "https://www.tiktok.com/@kol_sync_test/video/12345",
+                "followers": 25_000,
+                "tier": "MICRO",
+                "actual_views": 88_123,
+            }
+        ],
+        headers=hdr_a,
+    )
+    assert rep.status_code == 200
+    assert rep.json() == {"inserted": 1, "updated": 0}
+    deliv_on_dev2 = client.get(f"/api/campaigns/{f2['id']}/deliverables", headers=hdr_a2).json()
+    assert len(deliv_on_dev2) == 1
+    assert deliv_on_dev2[0]["username"] == "kol_sync_test"
+    assert deliv_on_dev2[0]["actual_views"] == 88_123
 
 
 def test_scraper_parsers_and_url_dedup() -> None:
@@ -744,13 +788,32 @@ def test_password_change_and_admin_reset_security(tmp_path: Path) -> None:
         ).status_code
         == 401
     )
-    assert (
-        client.post(
-            "/api/auth/login",
-            json={"email": "team1@kolpulse.local", "password": "Team1Reset!2026", "device_id": "t1-1"},
-        ).status_code
-        == 200
+    # 3b. Agency user CANNOT change own password (Superadmin-only password management)
+    agency_pw_change = client.post(
+        "/api/auth/change-password",
+        json={
+            "current_password": "Team1Reset!2026",
+            "new_password": "AgencySelfChange!2026",
+            "revoke_other_sessions": True,
+        },
+        headers={"Authorization": f"Bearer {team1_tok}"},
     )
+    # team1_tok was revoked above; log in first and test that agency role gets 403
+    assert agency_pw_change.status_code == 401
+    team1_fresh_tok = client.post(
+        "/api/auth/login",
+        json={"email": "team1@kolpulse.local", "password": "Team1Reset!2026", "device_id": "t1-1"},
+    ).json()["token"]
+    agency_pw_forbidden = client.post(
+        "/api/auth/change-password",
+        json={
+            "current_password": "Team1Reset!2026",
+            "new_password": "AgencySelfChange!2026",
+            "revoke_other_sessions": True,
+        },
+        headers={"Authorization": f"Bearer {team1_fresh_tok}"},
+    )
+    assert agency_pw_forbidden.status_code == 403
 
     # 4. Superadmin changing own password requires correct current_password
     wrong_cur = client.post(

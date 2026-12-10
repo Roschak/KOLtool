@@ -3,6 +3,7 @@ import {
   Bot,
   CheckCircle2,
   Clock,
+  ExternalLink,
   FolderSync,
   Hash,
   Link2,
@@ -13,7 +14,7 @@ import {
 import { useCallback, useEffect, useState } from "react";
 import { TierBadge } from "../components/TierBadge";
 import { formatNumber } from "../core/formatters";
-import { resolveKolTier } from "../core/kpiEngine";
+import { resolveKolTier, safeExternalUrl } from "../core/kpiEngine";
 import type { CampaignDataset, KolTier, RawDeliverableInput } from "../core/types";
 import {
   backendAutoDiscoverScrape,
@@ -667,6 +668,7 @@ export function AutoScraperPage({
                   <tr>
                     <th className="px-3 py-2">Username</th>
                     <th className="px-3 py-2">Platform</th>
+                    <th className="px-3 py-2">Link Video / Post</th>
                     <th className="px-3 py-2">Tier Kreator</th>
                     <th className="px-3 py-2 text-right">Followers</th>
                     <th className="px-3 py-2 text-right">Views</th>
@@ -683,6 +685,21 @@ export function AutoScraperPage({
                     <tr key={`${item.linkPost ?? idx}-${idx}`} className="hover:bg-slate-50">
                       <td className="px-3 py-2 font-medium text-slate-900">{item.username}</td>
                       <td className="px-3 py-2 text-slate-600">{item.platform}</td>
+                      <td className="px-3 py-2">
+                        {safeExternalUrl(item.linkPost) ? (
+                          <a
+                            href={safeExternalUrl(item.linkPost)!}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            title={item.linkPost}
+                            className="inline-flex items-center gap-1 rounded-md border border-sky-200 bg-sky-50 px-2 py-0.5 text-[11px] font-medium text-sky-800 hover:bg-sky-100"
+                          >
+                            Buka Link <ExternalLink className="h-3 w-3" />
+                          </a>
+                        ) : (
+                          <span className="text-slate-400">—</span>
+                        )}
+                      </td>
                       <td className="px-3 py-2">
                         <TierBadge tier={resolveItemTier(item)} showSizeHint />
                       </td>

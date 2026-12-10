@@ -49,10 +49,12 @@ class Repository(Protocol):
     def list_campaigns(self, owner_id: str) -> list[dict[str, Any]]: ...
     def create_campaign(self, owner_id: str, data: dict[str, Any]) -> dict[str, Any]: ...
     def get_campaign(self, campaign_id: str) -> dict[str, Any] | None: ...
+    def update_campaign(self, campaign_id: str, fields: dict[str, Any]) -> dict[str, Any]: ...
     def delete_campaign(self, campaign_id: str) -> None: ...
 
     def list_deliverables(self, campaign_id: str) -> list[dict[str, Any]]: ...
     def upsert_deliverables(self, campaign_id: str, items: list[dict[str, Any]]) -> dict[str, int]: ...
+    def replace_deliverables(self, campaign_id: str, items: list[dict[str, Any]]) -> dict[str, int]: ...
     def get_deliverable(self, deliverable_id: str, campaign_id: str) -> dict[str, Any] | None: ...
     def patch_deliverable(self, deliverable_id: str, fields: dict[str, Any]) -> dict[str, Any]: ...
 
@@ -270,6 +272,19 @@ class SqliteRepository:
             ).fetchone()
             return dict(row) if row else None
 
+    def update_campaign(self, campaign_id: str, fields: dict[str, Any]) -> dict[str, Any]:
+        payload = {**fields, "updated_at": utc_iso()}
+        with db_session(self.db_path) as conn:
+            set_clause = ", ".join(f"{k} = ?" for k in payload)
+            conn.execute(
+                f"UPDATE campaign_folders SET {set_clause} WHERE id = ?",
+                [*payload.values(), campaign_id],
+            )
+            row = conn.execute(
+                "SELECT * FROM campaign_folders WHERE id = ?", (campaign_id,)
+            ).fetchone()
+            return dict(row)
+
     def delete_campaign(self, campaign_id: str) -> None:
         with db_session(self.db_path) as conn:
             conn.execute("DELETE FROM campaign_folders WHERE id = ?", (campaign_id,))
@@ -378,6 +393,28 @@ class SqliteRepository:
             )
         return {"inserted": inserted, "updated": updated}
 
+    def replace_deliverables(self, campaign_id: str, items: list[dict[str, Any]]) -> dict[str, int]:
+        deduped: list[dict[str, Any]] = []
+        seen_idx: dict[str, int] = {}
+        for item in items:
+            norm = str(item.get("normalized_url") or "")
+            if norm:
+                if norm in seen_idx:
+                    deduped[seen_idx[norm]] = item
+                    continue
+                seen_idx[norm] = len(deduped)
+            deduped.append(item)
+
+        with db_session(self.db_path) as conn:
+            conn.execute("DELETE FROM campaign_deliverables WHERE campaign_id = ?", (campaign_id,))
+            conn.execute(
+                "UPDATE campaign_folders SET updated_at = ? WHERE id = ?",
+                (utc_iso(), campaign_id),
+            )
+        if not deduped:
+            return {"inserted": 0, "updated": 0}
+        return self.upsert_deliverables(campaign_id, deduped)
+
     def get_deliverable(self, deliverable_id: str, campaign_id: str) -> dict[str, Any] | None:
         with db_session(self.db_path) as conn:
             row = conn.execute(
@@ -396,6 +433,11 @@ class SqliteRepository:
             row = conn.execute(
                 "SELECT * FROM campaign_deliverables WHERE id = ?", (deliverable_id,)
             ).fetchone()
+            if row:
+                conn.execute(
+                    "UPDATE campaign_folders SET updated_at = ? WHERE id = ?",
+                    (utc_iso(), str(row["campaign_id"])),
+                )
             return dict(row)
 
     def run_retention_cleanup(self, now_iso: str) -> dict[str, Any]:
@@ -700,6 +742,16 @@ class SupabaseRestRepository:
         )
         return rows[0] if rows else None
 
+    def update_campaign(self, campaign_id: str, fields: dict[str, Any]) -> dict[str, Any]:
+        rows = self._req(
+            "PATCH",
+            "/campaign_folders",
+            params={"id": f"eq.{campaign_id}"},
+            json_body={**fields, "updated_at": utc_iso()},
+            prefer="return=representation",
+        )
+        return rows[0]
+
     def delete_campaign(self, campaign_id: str) -> None:
         self._req("DELETE", "/campaign_folders", params={"id": f"eq.{campaign_id}"})
 
@@ -783,6 +835,66 @@ class SupabaseRestRepository:
         )
         return {"inserted": inserted, "updated": updated}
 
+    def replace_deliverables(self, campaign_id: str, items: list[dict[str, Any]]) -> dict[str, int]:
+        deduped: list[dict[str, Any]] = []
+        seen_idx: dict[str, int] = {}
+        for item in items:
+            norm = str(item.get("normalized_url") or "")
+            if norm:
+                if norm in seen_idx:
+                    deduped[seen_idx[norm]] = item
+                    continue
+                seen_idx[norm] = len(deduped)
+            deduped.append(item)
+
+        self._req(
+            "DELETE",
+            "/campaign_deliverables",
+            params={"campaign_id": f"eq.{campaign_id}"},
+        )
+        inserted = 0
+        for start in range(0, len(deduped), 50):
+            chunk = deduped[start : start + 50]
+            rows_payload = [
+                {
+                    "id": str(uuid.uuid4()),
+                    "campaign_id": campaign_id,
+                    "kol_canonical_name": item["kol_canonical_name"],
+                    "username": item["username"],
+                    "platform": item["platform"],
+                    "deliverable_type": item["deliverable_type"],
+                    "followers": item["followers"],
+                    "tier": item["tier"],
+                    "persona": item["persona"],
+                    "phase": item["phase"],
+                    "post_date": item["post_date"],
+                    "link_post": item["link_post"],
+                    "normalized_url": item["normalized_url"],
+                    "rate_idr": item["rate_idr"],
+                    "actual_views": item["actual_views"],
+                    "boosted_views": item["boosted_views"],
+                    "likes": item["likes"],
+                    "comments": item["comments"],
+                    "shares": item["shares"],
+                    "saves": item["saves"],
+                    "metrics_status": item["metrics_status"],
+                    "metric_source": item["metric_source"],
+                    "remarks": item["remarks"],
+                    "last_updated_utc": item["last_updated_utc"],
+                }
+                for item in chunk
+            ]
+            self._req("POST", "/campaign_deliverables", json_body=rows_payload)
+            inserted += len(chunk)
+
+        self._req(
+            "PATCH",
+            "/campaign_folders",
+            params={"id": f"eq.{campaign_id}"},
+            json_body={"updated_at": utc_iso()},
+        )
+        return {"inserted": inserted, "updated": 0}
+
     def get_deliverable(self, deliverable_id: str, campaign_id: str) -> dict[str, Any] | None:
         rows = self._req(
             "GET",
@@ -804,7 +916,15 @@ class SupabaseRestRepository:
             json_body=fields,
             prefer="return=representation",
         )
-        return rows[0]
+        updated = rows[0]
+        if updated.get("campaign_id"):
+            self._req(
+                "PATCH",
+                "/campaign_folders",
+                params={"id": f"eq.{updated['campaign_id']}"},
+                json_body={"updated_at": utc_iso()},
+            )
+        return updated
 
     def run_retention_cleanup(self, now_iso: str) -> dict[str, Any]:
         expired = self._req(

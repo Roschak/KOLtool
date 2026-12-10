@@ -63,7 +63,9 @@ export function FolderBar({
                     isActive ? "bg-slate-700 text-slate-200" : "bg-slate-200 text-slate-600"
                   }`}
                 >
-                  {folder.dataset.deliverables.length}
+                  {folder.dataset.deliverables.length > 0
+                    ? folder.dataset.deliverables.length
+                    : (folder.serverDeliverablesCount ?? 0)}
                 </span>
               </button>
             );

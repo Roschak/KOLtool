@@ -217,55 +217,69 @@ export function AccountSecurityPage({
         </div>
       </section>
 
-      {/* Change Own Password */}
-      <section className="rounded-xl border border-slate-200 bg-white p-5">
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-3">
-          <div className="flex items-center gap-2">
-            <KeyRound className="h-4 w-4 text-slate-700" />
-            <h3 className="text-sm font-bold text-slate-900">
-              Ganti Password Akun Saya ({session.role === "superadmin" ? "Superadmin" : "Agency"})
-            </h3>
+      {/* Change Own Password — Superadmin Only */}
+      {session.role === "superadmin" ? (
+        <section className="rounded-xl border border-slate-200 bg-white p-5">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-3">
+            <div className="flex items-center gap-2">
+              <KeyRound className="h-4 w-4 text-slate-700" />
+              <h3 className="text-sm font-bold text-slate-900">
+                Ganti Password Akun Saya (Superadmin)
+              </h3>
+            </div>
+            <span className="text-[11px] font-medium text-slate-500">
+              Wajib verifikasi password lama (terkontrol penuh oleh Superadmin)
+            </span>
           </div>
-          <span className="text-[11px] font-medium text-slate-500">
-            Wajib verifikasi password lama (aman dari reset sepihak)
-          </span>
-        </div>
 
-        <div className="mt-4 grid gap-3 sm:grid-cols-3">
-          <input
-            type="password"
-            value={currentOwnPass}
-            onChange={(e) => setCurrentOwnPass(e.target.value)}
-            placeholder="Password saat ini"
-            className="min-h-[40px] rounded-lg border border-slate-200 bg-slate-50 px-3 text-xs"
-          />
-          <input
-            type="password"
-            value={newOwnPass}
-            onChange={(e) => setNewOwnPass(e.target.value)}
-            placeholder="Password baru (min. 8 char)"
-            className="min-h-[40px] rounded-lg border border-slate-200 bg-slate-50 px-3 text-xs"
-          />
-          <button
-            type="button"
-            disabled={busy}
-            onClick={() => void handleChangeOwnPassword()}
-            className="min-h-[40px] rounded-lg bg-slate-900 px-4 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
-          >
-            Simpan Password Baru
-          </button>
-        </div>
+          <div className="mt-4 grid gap-3 sm:grid-cols-3">
+            <input
+              type="password"
+              value={currentOwnPass}
+              onChange={(e) => setCurrentOwnPass(e.target.value)}
+              placeholder="Password saat ini"
+              className="min-h-[40px] rounded-lg border border-slate-200 bg-slate-50 px-3 text-xs"
+            />
+            <input
+              type="password"
+              value={newOwnPass}
+              onChange={(e) => setNewOwnPass(e.target.value)}
+              placeholder="Password baru (min. 8 char)"
+              className="min-h-[40px] rounded-lg border border-slate-200 bg-slate-50 px-3 text-xs"
+            />
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void handleChangeOwnPassword()}
+              className="min-h-[40px] rounded-lg bg-slate-900 px-4 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
+            >
+              Simpan Password Baru
+            </button>
+          </div>
 
-        <label className="mt-3 inline-flex cursor-pointer items-center gap-2 text-xs text-slate-600">
-          <input
-            type="checkbox"
-            checked={revokeOthers}
-            onChange={(e) => setRevokeOthers(e.target.checked)}
-            className="h-3.5 w-3.5 rounded border-slate-300"
-          />
-          Keluarkan semua device lain secara otomatis setelah password diganti
-        </label>
-      </section>
+          <label className="mt-3 inline-flex cursor-pointer items-center gap-2 text-xs text-slate-600">
+            <input
+              type="checkbox"
+              checked={revokeOthers}
+              onChange={(e) => setRevokeOthers(e.target.checked)}
+              className="h-3.5 w-3.5 rounded border-slate-300"
+            />
+            Keluarkan semua device lain secara otomatis setelah password diganti
+          </label>
+        </section>
+      ) : (
+        <section className="rounded-xl border border-amber-200 bg-amber-50/70 p-4 text-xs text-amber-900">
+          <div className="flex items-center gap-2 font-semibold">
+            <KeyRound className="h-4 w-4 text-amber-700" />
+            Keamanan Password Dikelola Superadmin
+          </div>
+          <p className="mt-1 text-amber-800">
+            Akun Agency tidak dapat mengubah password sendiri agar anggota tim lain pada 1 akun
+            (maks. 3 perangkat) tidak terkunci keluar. Hubungi Superadmin jika perlu ganti atau reset
+            password.
+          </p>
+        </section>
+      )}
 
       {/* Superadmin Management Console */}
       {session.role === "superadmin" && (

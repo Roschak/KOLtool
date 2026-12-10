@@ -80,6 +80,18 @@ class CampaignCreateBody(BaseModel):
     target_engagement_kpi: int = Field(default=25_000, ge=1)
 
 
+class CampaignUpdateBody(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=120)
+    brand_name: str | None = Field(default=None, max_length=120)
+    sub_category: str | None = Field(default=None, max_length=120)
+    grid_month: str | None = Field(default=None, max_length=40)
+    budget_idr: float | None = Field(default=None, ge=0)
+    target_kol_count: int | None = Field(default=None, ge=1)
+    target_deliverables_count: int | None = Field(default=None, ge=1)
+    target_views_kpi: int | None = Field(default=None, ge=1)
+    target_engagement_kpi: int | None = Field(default=None, ge=1)
+
+
 class DeliverableIn(BaseModel):
     kol_canonical_name: str = ""
     username: str = Field(min_length=1, max_length=120)
@@ -358,7 +370,7 @@ def create_app(db_path: Path | None = None) -> FastAPI:
     @app.post("/api/auth/change-password")
     def api_change_own_password(
         body: ChangeOwnPasswordBody,
-        ctx: Annotated[AuthContext, Depends(require_auth)],
+        ctx: Annotated[AuthContext, Depends(require_superadmin)],
     ) -> dict[str, Any]:
         try:
             return change_own_password(
@@ -404,6 +416,21 @@ def create_app(db_path: Path | None = None) -> FastAPI:
         if str(row["owner_id"]) != user_id:
             raise HTTPException(status_code=403, detail="Akses ditolak ke folder campaign ini.")
 
+    @app.patch("/api/campaigns/{campaign_id}")
+    def api_update_campaign(
+        campaign_id: str,
+        body: CampaignUpdateBody,
+        ctx: Annotated[AuthContext, Depends(require_auth)],
+    ) -> dict[str, Any]:
+        _assert_campaign_owner(campaign_id, ctx.user_id)
+        raw_fields = body.model_dump(exclude_unset=True)
+        fields: dict[str, Any] = {}
+        for k, v in raw_fields.items():
+            fields[k] = v.strip() if isinstance(v, str) else v
+        if not fields:
+            return repo.get_campaign(campaign_id) or {}
+        return repo.update_campaign(campaign_id, fields)
+
     @app.delete("/api/campaigns/{campaign_id}")
     def api_delete_campaign(
         campaign_id: str,
@@ -413,22 +440,8 @@ def create_app(db_path: Path | None = None) -> FastAPI:
         repo.delete_campaign(campaign_id)
         return {"deleted": True}
 
-    @app.get("/api/campaigns/{campaign_id}/deliverables")
-    def api_list_deliverables(
-        campaign_id: str,
-        ctx: Annotated[AuthContext, Depends(require_auth)],
-    ) -> list[dict[str, Any]]:
-        _assert_campaign_owner(campaign_id, ctx.user_id)
-        return repo.list_deliverables(campaign_id)
-
-    @app.post("/api/campaigns/{campaign_id}/deliverables")
-    def api_upsert_deliverables(
-        campaign_id: str,
-        items: list[DeliverableIn],
-        ctx: Annotated[AuthContext, Depends(require_auth)],
-    ) -> dict[str, int]:
-        _assert_campaign_owner(campaign_id, ctx.user_id)
-        normalized_items = [
+    def _deliverables_to_dicts(items: list[DeliverableIn]) -> list[dict[str, Any]]:
+        return [
             {
                 "kol_canonical_name": item.kol_canonical_name or item.username,
                 "username": item.username,
@@ -455,7 +468,32 @@ def create_app(db_path: Path | None = None) -> FastAPI:
             }
             for item in items
         ]
-        return repo.upsert_deliverables(campaign_id, normalized_items)
+
+    @app.get("/api/campaigns/{campaign_id}/deliverables")
+    def api_list_deliverables(
+        campaign_id: str,
+        ctx: Annotated[AuthContext, Depends(require_auth)],
+    ) -> list[dict[str, Any]]:
+        _assert_campaign_owner(campaign_id, ctx.user_id)
+        return repo.list_deliverables(campaign_id)
+
+    @app.post("/api/campaigns/{campaign_id}/deliverables")
+    def api_upsert_deliverables(
+        campaign_id: str,
+        items: list[DeliverableIn],
+        ctx: Annotated[AuthContext, Depends(require_auth)],
+    ) -> dict[str, int]:
+        _assert_campaign_owner(campaign_id, ctx.user_id)
+        return repo.upsert_deliverables(campaign_id, _deliverables_to_dicts(items))
+
+    @app.put("/api/campaigns/{campaign_id}/deliverables/replace")
+    def api_replace_deliverables(
+        campaign_id: str,
+        items: list[DeliverableIn],
+        ctx: Annotated[AuthContext, Depends(require_auth)],
+    ) -> dict[str, int]:
+        _assert_campaign_owner(campaign_id, ctx.user_id)
+        return repo.replace_deliverables(campaign_id, _deliverables_to_dicts(items))
 
     @app.patch("/api/campaigns/{campaign_id}/deliverables/{deliverable_id}")
     def api_patch_deliverable(
@@ -486,6 +524,52 @@ def create_app(db_path: Path | None = None) -> FastAPI:
     ) -> dict[str, Any]:
         return get_scraper_budget_status()
 
+    def _compute_kol_tier(followers: int | None) -> str:
+        count = followers or 0
+        if count >= 1_000_000:
+            return "MEGA"
+        if count >= 100_000:
+            return "MACRO"
+        if count >= 50_000:
+            return "MID"
+        if count >= 10_000:
+            return "MICRO"
+        return "NANO"
+
+    def _to_deliverable_in(r: Any) -> DeliverableIn:
+        clean_user = (str(r.username or "").strip() or "creator")[:120]
+        clean_name = (str(r.kol_canonical_name or "").strip() or clean_user)[:200]
+        raw_date = str(r.post_date or "").strip()[:10]
+        valid_date = (
+            raw_date
+            if len(raw_date) == 10
+            and raw_date[4] == "-"
+            and raw_date[7] == "-"
+            and raw_date[:4].isdigit()
+            and raw_date[5:7].isdigit()
+            and raw_date[8:10].isdigit()
+            else None
+        )
+        return DeliverableIn(
+            kol_canonical_name=clean_name,
+            username=clean_user,
+            platform=r.platform,
+            deliverable_type=r.deliverable_type,
+            followers=r.followers if r.followers is None or r.followers >= 0 else None,
+            tier=_compute_kol_tier(r.followers),
+            post_date=valid_date,
+            link_post=r.link_post,
+            actual_views=r.actual_views if r.actual_views is None or r.actual_views >= 0 else None,
+            likes=r.likes if r.likes is None or r.likes >= 0 else None,
+            comments=r.comments if r.comments is None or r.comments >= 0 else None,
+            shares=r.shares if r.shares is None or r.shares >= 0 else None,
+            saves=r.saves if r.saves is None or r.saves >= 0 else None,
+            metrics_status=r.metrics_status,
+            metric_source=r.metric_source,
+            remarks=r.remarks,
+            last_updated_utc=r.last_updated_utc,
+        )
+
     @app.post("/api/campaigns/{campaign_id}/scrape")
     async def api_scrape_campaign(
         campaign_id: str,
@@ -505,28 +589,7 @@ def create_app(db_path: Path | None = None) -> FastAPI:
         )
 
         if body.save_to_campaign and results:
-            deliverables = [
-                DeliverableIn(
-                    kol_canonical_name=r.kol_canonical_name,
-                    username=r.username,
-                    platform=r.platform,
-                    deliverable_type=r.deliverable_type,
-                    followers=r.followers,
-                    post_date=r.post_date,
-                    link_post=r.link_post,
-                    actual_views=r.actual_views,
-                    likes=r.likes,
-                    comments=r.comments,
-                    shares=r.shares,
-                    saves=r.saves,
-                    metrics_status=r.metrics_status,
-                    metric_source=r.metric_source,
-                    remarks=r.remarks,
-                    last_updated_utc=r.last_updated_utc,
-                )
-                for r in results
-            ]
-            api_upsert_deliverables(campaign_id, deliverables, ctx)
+            api_upsert_deliverables(campaign_id, [_to_deliverable_in(r) for r in results], ctx)
 
         return {
             "scraped_count": len(results),
@@ -601,28 +664,7 @@ def create_app(db_path: Path | None = None) -> FastAPI:
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
 
         if body.save_to_campaign and results:
-            deliverables = [
-                DeliverableIn(
-                    kol_canonical_name=r.kol_canonical_name,
-                    username=r.username,
-                    platform=r.platform,
-                    deliverable_type=r.deliverable_type,
-                    followers=r.followers,
-                    post_date=r.post_date,
-                    link_post=r.link_post,
-                    actual_views=r.actual_views,
-                    likes=r.likes,
-                    comments=r.comments,
-                    shares=r.shares,
-                    saves=r.saves,
-                    metrics_status=r.metrics_status,
-                    metric_source=r.metric_source,
-                    remarks=r.remarks,
-                    last_updated_utc=r.last_updated_utc,
-                )
-                for r in results
-            ]
-            api_upsert_deliverables(campaign_id, deliverables, ctx)
+            api_upsert_deliverables(campaign_id, [_to_deliverable_in(r) for r in results], ctx)
 
         return {
             "scraped_count": len(results),

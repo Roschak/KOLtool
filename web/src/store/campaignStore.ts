@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   aggregateKolSummaries,
   computeCampaignOverview,
@@ -21,10 +21,27 @@ import {
   createEmptyCampaignDataset,
   createSampleCampaignDataset,
 } from "../data/sampleCampaign";
+import {
+  backendCreateCampaign,
+  backendDeleteCampaign,
+  backendListCampaigns,
+  backendListDeliverables,
+  backendPatchDeliverable,
+  backendReplaceDeliverables,
+  backendUpdateCampaign,
+  type BackendAuthSession,
+  type BackendCampaignFolder,
+} from "../platform/backendClient";
 
 const DB_NAME = "kol_pulse_db";
 const STORE_NAME = "datasets";
-const RETENTION_DAYS = 90; // 3 months auto-cleanup
+const RETENTION_DAYS = 90; // 3 months automatic retention
+const REALTIME_SYNC_INTERVAL_MS = 4000;
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function isBackendUuid(id: string): boolean {
+  return UUID_RE.test(id);
+}
 
 function makeStorageKeys(accountScope?: string): { idbKey: string; lsKey: string } {
   const cleanScope = (accountScope || "default")
@@ -42,6 +59,8 @@ export interface CampaignFolder {
   name: string;
   createdAt: string;
   expiresAt: string;
+  updatedAt?: string;
+  serverDeliverablesCount?: number;
   dataset: CampaignDataset;
 }
 
@@ -166,13 +185,54 @@ export const DEFAULT_FILTERS: FilterState = {
   phase: "ALL",
 };
 
-export function useCampaignStore(accountScope?: string) {
+function mapServerFolderToCampaignFolder(
+  srv: BackendCampaignFolder,
+  existing?: CampaignFolder
+): CampaignFolder {
+  const baseDataset = existing?.dataset ?? createEmptyCampaignDataset();
+  return {
+    id: srv.id,
+    name: srv.name,
+    createdAt: srv.created_at,
+    expiresAt: srv.expires_at,
+    updatedAt: srv.updated_at,
+    serverDeliverablesCount: srv.deliverables_count ?? baseDataset.deliverables.length,
+    dataset: {
+      ...baseDataset,
+      config: {
+        ...baseDataset.config,
+        brandName: srv.brand_name || srv.name,
+        subCategory: srv.sub_category ?? baseDataset.config.subCategory,
+        gridMonth: srv.grid_month ?? baseDataset.config.gridMonth,
+        budgetIdr: Number(srv.budget_idr ?? baseDataset.config.budgetIdr),
+        targetKolCount: Number(srv.target_kol_count ?? baseDataset.config.targetKolCount),
+        targetDeliverablesCount: Number(
+          srv.target_deliverables_count ?? baseDataset.config.targetDeliverablesCount
+        ),
+        targetViewsKpi: Number(srv.target_views_kpi ?? baseDataset.config.targetViewsKpi),
+        targetEngagementKpi: Number(
+          srv.target_engagement_kpi ?? baseDataset.config.targetEngagementKpi
+        ),
+        updatedAt: srv.updated_at,
+      },
+    },
+  };
+}
+
+export function useCampaignStore(
+  accountScope?: string,
+  backendSession?: BackendAuthSession | null
+) {
   const [workspace, setWorkspace] = useState<WorkspaceState>(() =>
     createDefaultWorkspace()
   );
   const [isHydrated, setIsHydrated] = useState(false);
   const [purgedFoldersCount, setPurgedFoldersCount] = useState(0);
   const [filters, setFilters] = useState<FilterState>(DEFAULT_FILTERS);
+  const workspaceRef = useRef<WorkspaceState>(workspace);
+  workspaceRef.current = workspace;
+  const pendingWritesRef = useRef(0);
+  const syncingRef = useRef(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -224,18 +284,167 @@ export function useCampaignStore(accountScope?: string) {
     [accountScope]
   );
 
+  const loadFolderDeliverables = useCallback(
+    async (folderId: string) => {
+      if (!backendSession?.token || !isBackendUuid(folderId)) return;
+      try {
+        const rawRows = await backendListDeliverables(backendSession, folderId);
+        const computedRows = rawRows.map((raw, idx) => computeDeliverableRow(raw, idx));
+        commitWorkspace((prev) => ({
+          ...prev,
+          folders: prev.folders.map((f) =>
+            f.id === folderId
+              ? {
+                  ...f,
+                  serverDeliverablesCount: computedRows.length,
+                  dataset: {
+                    ...f.dataset,
+                    deliverables: computedRows,
+                    sourceFileName:
+                      computedRows.length > 0 && f.dataset.sourceFileName.startsWith("Belum")
+                        ? "Supabase Cloud Sync"
+                        : f.dataset.sourceFileName,
+                  },
+                }
+              : f
+          ),
+        }));
+      } catch {
+        // Keep cached local copy on transient network blip
+      }
+    },
+    [backendSession, commitWorkspace]
+  );
+
+  const syncFromBackend = useCallback(
+    async (forceLoadActive = false) => {
+      if (!backendSession?.token) return;
+      if (syncingRef.current || pendingWritesRef.current > 0) return;
+      syncingRef.current = true;
+      try {
+        let serverFolders = await backendListCampaigns(backendSession);
+        if (serverFolders.length === 0) {
+          const firstLocal = workspaceRef.current.folders[0];
+          const created = await backendCreateCampaign(backendSession, {
+            name: firstLocal?.name || "Campaign 1",
+            brand_name: firstLocal?.dataset.config.brandName || "KOL Campaign",
+          });
+          if (firstLocal && firstLocal.dataset.deliverables.length > 0) {
+            await backendReplaceDeliverables(
+              backendSession,
+              created.id,
+              firstLocal.dataset.deliverables
+            );
+          }
+          serverFolders = await backendListCampaigns(backendSession);
+        }
+        if (serverFolders.length === 0 || pendingWritesRef.current > 0) return;
+
+        const prevWs = workspaceRef.current;
+        const prevById = new Map(prevWs.folders.map((f) => [f.id, f]));
+        const prevByName = new Map(
+          prevWs.folders.map((f) => [f.name.trim().toLowerCase(), f])
+        );
+
+        const nextFolders = serverFolders.map((srv) => {
+          const matchedPrev =
+            prevById.get(srv.id) ?? prevByName.get(srv.name.trim().toLowerCase());
+          return mapServerFolderToCampaignFolder(srv, matchedPrev);
+        });
+
+        const prevActive = prevWs.folders.find((f) => f.id === prevWs.activeFolderId);
+        const targetActiveId = nextFolders.some((f) => f.id === prevWs.activeFolderId)
+          ? prevWs.activeFolderId
+          : (prevActive &&
+              nextFolders.find(
+                (f) => f.name.trim().toLowerCase() === prevActive.name.trim().toLowerCase()
+              )?.id) ??
+            nextFolders[0]!.id;
+
+        const activeSrv = serverFolders.find((s) => s.id === targetActiveId);
+        const activePrev = prevById.get(targetActiveId);
+        const activeChangedOnServer = Boolean(
+          activeSrv &&
+            (!activePrev ||
+              activePrev.updatedAt !== activeSrv.updated_at ||
+              activePrev.serverDeliverablesCount !==
+                (activeSrv.deliverables_count ?? activePrev.serverDeliverablesCount))
+        );
+
+        commitWorkspace(() => ({
+          folders: nextFolders,
+          activeFolderId: targetActiveId,
+        }));
+
+        if (forceLoadActive || activeChangedOnServer) {
+          await loadFolderDeliverables(targetActiveId);
+        }
+      } catch {
+        // Ignore transient offline errors; background polling will retry
+      } finally {
+        syncingRef.current = false;
+      }
+    },
+    [backendSession, commitWorkspace, loadFolderDeliverables]
+  );
+
+  useEffect(() => {
+    if (!backendSession?.token || !isHydrated) return;
+    void syncFromBackend(true);
+
+    const timer = window.setInterval(() => {
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+      void syncFromBackend(false);
+    }, REALTIME_SYNC_INTERVAL_MS);
+
+    const handleWake = () => {
+      if (typeof document === "undefined" || document.visibilityState === "visible") {
+        void syncFromBackend(false);
+      }
+    };
+    window.addEventListener("focus", handleWake);
+    document.addEventListener("visibilitychange", handleWake);
+
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener("focus", handleWake);
+      document.removeEventListener("visibilitychange", handleWake);
+    };
+  }, [backendSession?.token, isHydrated, syncFromBackend]);
+
   const createFolder = useCallback(
     (name: string) => {
       const folder = createFolderRecord(name, createEmptyCampaignDataset());
       folder.dataset.config.brandName = folder.name;
+      const tempId = folder.id;
       commitWorkspace((prev) => ({
         folders: [...prev.folders, folder],
-        activeFolderId: folder.id,
+        activeFolderId: tempId,
       }));
       setFilters(DEFAULT_FILTERS);
+
+      if (backendSession?.token) {
+        pendingWritesRef.current += 1;
+        void backendCreateCampaign(backendSession, {
+          name: folder.name,
+          brand_name: folder.dataset.config.brandName,
+        })
+          .then((created) => {
+            commitWorkspace((prev) => ({
+              folders: prev.folders.map((f) =>
+                f.id === tempId ? mapServerFolderToCampaignFolder(created, f) : f
+              ),
+              activeFolderId: prev.activeFolderId === tempId ? created.id : prev.activeFolderId,
+            }));
+          })
+          .catch(() => {})
+          .finally(() => {
+            pendingWritesRef.current = Math.max(0, pendingWritesRef.current - 1);
+          });
+      }
       return folder;
     },
-    [commitWorkspace]
+    [backendSession, commitWorkspace]
   );
 
   const selectFolder = useCallback(
@@ -245,8 +454,9 @@ export function useCampaignStore(accountScope?: string) {
         return { ...prev, activeFolderId: folderId };
       });
       setFilters(DEFAULT_FILTERS);
+      void loadFolderDeliverables(folderId);
     },
-    [commitWorkspace]
+    [commitWorkspace, loadFolderDeliverables]
   );
 
   const renameFolder = useCallback(
@@ -257,8 +467,16 @@ export function useCampaignStore(accountScope?: string) {
         ...prev,
         folders: prev.folders.map((f) => (f.id === folderId ? { ...f, name: clean } : f)),
       }));
+      if (backendSession?.token && isBackendUuid(folderId)) {
+        pendingWritesRef.current += 1;
+        void backendUpdateCampaign(backendSession, folderId, { name: clean })
+          .catch(() => {})
+          .finally(() => {
+            pendingWritesRef.current = Math.max(0, pendingWritesRef.current - 1);
+          });
+      }
     },
-    [commitWorkspace]
+    [backendSession, commitWorkspace]
   );
 
   const deleteFolder = useCallback(
@@ -273,34 +491,74 @@ export function useCampaignStore(accountScope?: string) {
         return { folders: remaining, activeFolderId: activeId };
       });
       setFilters(DEFAULT_FILTERS);
+
+      if (backendSession?.token && isBackendUuid(folderId)) {
+        pendingWritesRef.current += 1;
+        void backendDeleteCampaign(backendSession, folderId)
+          .catch(() => {})
+          .finally(() => {
+            pendingWritesRef.current = Math.max(0, pendingWritesRef.current - 1);
+          });
+      }
     },
-    [commitWorkspace]
+    [backendSession, commitWorkspace]
   );
 
   const setDataset = useCallback(
     (nextDataset: CampaignDataset) => {
+      const targetId = workspaceRef.current.activeFolderId;
+      const curFolder = workspaceRef.current.folders.find((f) => f.id === targetId);
+      const nextName =
+        curFolder &&
+        curFolder.name.startsWith("Campaign ") &&
+        nextDataset.config.brandName !== "KOL Campaign"
+          ? nextDataset.config.brandName
+          : (curFolder?.name ?? nextDataset.config.brandName);
+
       commitWorkspace((prev) => ({
         ...prev,
         folders: prev.folders.map((f) =>
           f.id === prev.activeFolderId
             ? {
                 ...f,
-                name:
-                  f.name.startsWith("Campaign ") && nextDataset.config.brandName !== "KOL Campaign"
-                    ? nextDataset.config.brandName
-                    : f.name,
+                name: nextName,
+                serverDeliverablesCount: nextDataset.deliverables.length,
                 dataset: nextDataset,
               }
             : f
         ),
       }));
       setFilters(DEFAULT_FILTERS);
+
+      if (backendSession?.token && isBackendUuid(targetId)) {
+        pendingWritesRef.current += 1;
+        void Promise.all([
+          backendUpdateCampaign(backendSession, targetId, {
+            name: nextName,
+            brand_name: nextDataset.config.brandName,
+            sub_category: nextDataset.config.subCategory,
+            grid_month: nextDataset.config.gridMonth,
+            budget_idr: nextDataset.config.budgetIdr,
+            target_kol_count: nextDataset.config.targetKolCount,
+            target_deliverables_count: nextDataset.config.targetDeliverablesCount,
+            target_views_kpi: nextDataset.config.targetViewsKpi,
+            target_engagement_kpi: nextDataset.config.targetEngagementKpi,
+          }),
+          backendReplaceDeliverables(backendSession, targetId, nextDataset.deliverables),
+        ])
+          .then(() => loadFolderDeliverables(targetId))
+          .catch(() => {})
+          .finally(() => {
+            pendingWritesRef.current = Math.max(0, pendingWritesRef.current - 1);
+          });
+      }
     },
-    [commitWorkspace]
+    [backendSession, commitWorkspace, loadFolderDeliverables]
   );
 
   const updateConfig = useCallback(
     (patch: Partial<CampaignConfig>) => {
+      const targetId = workspaceRef.current.activeFolderId;
       commitWorkspace((prev) => ({
         ...prev,
         folders: prev.folders.map((f) =>
@@ -319,12 +577,35 @@ export function useCampaignStore(accountScope?: string) {
             : f
         ),
       }));
+
+      if (backendSession?.token && isBackendUuid(targetId)) {
+        pendingWritesRef.current += 1;
+        void backendUpdateCampaign(backendSession, targetId, {
+          ...(patch.brandName !== undefined ? { brand_name: patch.brandName } : {}),
+          ...(patch.subCategory !== undefined ? { sub_category: patch.subCategory } : {}),
+          ...(patch.gridMonth !== undefined ? { grid_month: patch.gridMonth } : {}),
+          ...(patch.budgetIdr !== undefined ? { budget_idr: patch.budgetIdr } : {}),
+          ...(patch.targetKolCount !== undefined ? { target_kol_count: patch.targetKolCount } : {}),
+          ...(patch.targetDeliverablesCount !== undefined
+            ? { target_deliverables_count: patch.targetDeliverablesCount }
+            : {}),
+          ...(patch.targetViewsKpi !== undefined ? { target_views_kpi: patch.targetViewsKpi } : {}),
+          ...(patch.targetEngagementKpi !== undefined
+            ? { target_engagement_kpi: patch.targetEngagementKpi }
+            : {}),
+        })
+          .catch(() => {})
+          .finally(() => {
+            pendingWritesRef.current = Math.max(0, pendingWritesRef.current - 1);
+          });
+      }
     },
-    [commitWorkspace]
+    [backendSession, commitWorkspace]
   );
 
   const updateDeliverable = useCallback(
     (id: string, patch: Partial<RawDeliverableInput>) => {
+      const targetId = workspaceRef.current.activeFolderId;
       commitWorkspace((prev) => ({
         ...prev,
         folders: prev.folders.map((f) => {
@@ -371,8 +652,27 @@ export function useCampaignStore(accountScope?: string) {
           };
         }),
       }));
+
+      if (backendSession?.token && isBackendUuid(targetId) && isBackendUuid(id)) {
+        pendingWritesRef.current += 1;
+        void backendPatchDeliverable(backendSession, targetId, id, {
+          ...(patch.followers !== undefined ? { followers: patch.followers } : {}),
+          ...(patch.actualViews !== undefined ? { actual_views: patch.actualViews } : {}),
+          ...(patch.likes !== undefined ? { likes: patch.likes } : {}),
+          ...(patch.comments !== undefined ? { comments: patch.comments } : {}),
+          ...(patch.shares !== undefined ? { shares: patch.shares } : {}),
+          ...(patch.saves !== undefined ? { saves: patch.saves } : {}),
+          ...(patch.metricsStatus !== undefined ? { metrics_status: patch.metricsStatus } : {}),
+          ...(patch.metricSource !== undefined ? { metric_source: patch.metricSource } : {}),
+          ...(patch.remarks !== undefined ? { remarks: patch.remarks } : {}),
+        })
+          .catch(() => {})
+          .finally(() => {
+            pendingWritesRef.current = Math.max(0, pendingWritesRef.current - 1);
+          });
+      }
     },
-    [commitWorkspace]
+    [backendSession, commitWorkspace]
   );
 
   const appendScrapedDeliverables = useCallback(
@@ -397,6 +697,7 @@ export function useCampaignStore(accountScope?: string) {
           const nextMerged = deduplicateDeliverables([...cur, ...nextIncoming]);
           return {
             ...f,
+            serverDeliverablesCount: nextMerged.rows.length,
             dataset: {
               ...f.dataset,
               deliverables: nextMerged.rows,
@@ -407,9 +708,13 @@ export function useCampaignStore(accountScope?: string) {
         }),
       }));
 
+      if (backendSession?.token) {
+        void syncFromBackend(true);
+      }
+
       return { addedCount, dedupSkipped };
     },
-    [activeFolder.dataset.deliverables, commitWorkspace]
+    [activeFolder.dataset.deliverables, backendSession?.token, commitWorkspace, syncFromBackend]
   );
 
   const resetToSample = useCallback(() => {

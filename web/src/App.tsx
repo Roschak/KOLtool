@@ -79,7 +79,7 @@ export function DashboardShell({
   const [runtimePlatform] = useState(() => detectRuntimePlatform());
   const [onlyOnlineDevices, setOnlyOnlineDevices] = useState(true);
   const [devices, setDevices] = useState<BackendDeviceInfo[]>(() => session.activeDevices ?? []);
-  const store = useCampaignStore(session.email);
+  const store = useCampaignStore(session.email, session);
 
   const refreshDevices = useCallback(
     async (onlineOnlyVal = onlyOnlineDevices) => {

@@ -409,6 +409,246 @@ export async function backendFetchScraperStatus(
   return (await res.json()) as ScraperBudgetStatus;
 }
 
+export interface BackendCampaignFolder {
+  id: string;
+  owner_id: string;
+  name: string;
+  brand_name: string;
+  sub_category: string;
+  grid_month: string;
+  budget_idr: number;
+  target_kol_count: number;
+  target_deliverables_count: number;
+  target_views_kpi: number;
+  target_engagement_kpi: number;
+  created_at: string;
+  expires_at: string;
+  updated_at: string;
+  deliverables_count?: number;
+}
+
+export interface BackendDeliverableRecord {
+  id: string;
+  campaign_id: string;
+  kol_canonical_name: string;
+  username: string;
+  platform: string;
+  deliverable_type: string;
+  followers: number | null;
+  tier: string;
+  persona: string;
+  phase: string;
+  post_date: string | null;
+  link_post: string;
+  rate_idr: number;
+  actual_views: number | null;
+  boosted_views: number;
+  likes: number | null;
+  comments: number | null;
+  shares: number | null;
+  saves: number | null;
+  metrics_status: MetricsStatus;
+  metric_source: string;
+  remarks: string;
+  last_updated_utc: string | null;
+}
+
+function toBackendDeliverablePayload(d: RawDeliverableInput) {
+  return {
+    kol_canonical_name: (d.kolCanonicalName || d.username || "creator").slice(0, 200),
+    username: (d.username || "creator").slice(0, 120),
+    platform: d.platform || "TikTok",
+    deliverable_type: d.deliverableType || "Content",
+    followers: d.followers ?? null,
+    tier: d.tier || "NANO",
+    persona: d.persona || "Uncategorized",
+    phase: d.phase || "Unassigned",
+    post_date: d.postDate && /^\d{4}-\d{2}-\d{2}/.test(d.postDate) ? d.postDate.slice(0, 10) : null,
+    link_post: d.linkPost || "",
+    rate_idr: d.rateIdr ?? 0,
+    actual_views: d.actualViews ?? null,
+    boosted_views: d.boostedViews ?? 0,
+    likes: d.likes ?? null,
+    comments: d.comments ?? null,
+    shares: d.shares ?? null,
+    saves: d.saves ?? null,
+    metrics_status: d.metricsStatus || "complete",
+    metric_source: d.metricSource || "",
+    remarks: d.remarks || "",
+    last_updated_utc: d.lastUpdatedUtc || null,
+  };
+}
+
+export function mapBackendDeliverableToRaw(r: BackendDeliverableRecord): RawDeliverableInput {
+  return {
+    id: r.id,
+    kolCanonicalName: r.kol_canonical_name,
+    username: r.username,
+    platform: resolvePlatform(r.platform, r.link_post),
+    deliverableType: r.deliverable_type,
+    followers: r.followers,
+    tier: r.tier,
+    persona: r.persona,
+    phase: r.phase,
+    postDate: r.post_date,
+    linkPost: r.link_post,
+    rateIdr: r.rate_idr,
+    actualViews: r.actual_views,
+    boostedViews: r.boosted_views,
+    likes: r.likes,
+    comments: r.comments,
+    shares: r.shares,
+    saves: r.saves,
+    metricsStatus: r.metrics_status,
+    metricSource: r.metric_source,
+    remarks: r.remarks,
+    lastUpdatedUtc: r.last_updated_utc,
+  };
+}
+
+export async function backendListCampaigns(
+  session: BackendAuthSession
+): Promise<BackendCampaignFolder[]> {
+  const res = await fetch(`${session.baseUrl}/api/campaigns`, {
+    method: "GET",
+    headers: { Authorization: `Bearer ${session.token}` },
+  });
+  if (res.status === 401) throw new BackendUnauthorizedError();
+  if (!res.ok) throw new Error("Gagal mengambil daftar folder campaign.");
+  return (await res.json()) as BackendCampaignFolder[];
+}
+
+export async function backendCreateCampaign(
+  session: BackendAuthSession,
+  payload: {
+    name: string;
+    brand_name?: string;
+    sub_category?: string;
+    grid_month?: string;
+    budget_idr?: number;
+    target_kol_count?: number;
+    target_deliverables_count?: number;
+    target_views_kpi?: number;
+    target_engagement_kpi?: number;
+  }
+): Promise<BackendCampaignFolder> {
+  const res = await fetch(`${session.baseUrl}/api/campaigns`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${session.token}`,
+    },
+    body: JSON.stringify(payload),
+  });
+  if (res.status === 401) throw new BackendUnauthorizedError();
+  if (!res.ok) throw new Error("Gagal membuat folder campaign di server.");
+  return (await res.json()) as BackendCampaignFolder;
+}
+
+export async function backendUpdateCampaign(
+  session: BackendAuthSession,
+  campaignId: string,
+  payload: Partial<{
+    name: string;
+    brand_name: string;
+    sub_category: string;
+    grid_month: string;
+    budget_idr: number;
+    target_kol_count: number;
+    target_deliverables_count: number;
+    target_views_kpi: number;
+    target_engagement_kpi: number;
+  }>
+): Promise<BackendCampaignFolder> {
+  const res = await fetch(`${session.baseUrl}/api/campaigns/${campaignId}`, {
+    method: "PATCH",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${session.token}`,
+    },
+    body: JSON.stringify(payload),
+  });
+  if (res.status === 401) throw new BackendUnauthorizedError();
+  if (!res.ok) throw new Error("Gagal memperbarui folder campaign di server.");
+  return (await res.json()) as BackendCampaignFolder;
+}
+
+export async function backendDeleteCampaign(
+  session: BackendAuthSession,
+  campaignId: string
+): Promise<void> {
+  const res = await fetch(`${session.baseUrl}/api/campaigns/${campaignId}`, {
+    method: "DELETE",
+    headers: { Authorization: `Bearer ${session.token}` },
+  });
+  if (res.status === 401) throw new BackendUnauthorizedError();
+  if (!res.ok && res.status !== 404) {
+    throw new Error("Gagal menghapus folder campaign di server.");
+  }
+}
+
+export async function backendListDeliverables(
+  session: BackendAuthSession,
+  campaignId: string
+): Promise<RawDeliverableInput[]> {
+  const res = await fetch(`${session.baseUrl}/api/campaigns/${campaignId}/deliverables`, {
+    method: "GET",
+    headers: { Authorization: `Bearer ${session.token}` },
+  });
+  if (res.status === 401) throw new BackendUnauthorizedError();
+  if (!res.ok) throw new Error("Gagal mengambil isi konten folder campaign.");
+  const rows = (await res.json()) as BackendDeliverableRecord[];
+  return rows.map(mapBackendDeliverableToRaw);
+}
+
+export async function backendReplaceDeliverables(
+  session: BackendAuthSession,
+  campaignId: string,
+  items: RawDeliverableInput[]
+): Promise<void> {
+  const res = await fetch(`${session.baseUrl}/api/campaigns/${campaignId}/deliverables/replace`, {
+    method: "PUT",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${session.token}`,
+    },
+    body: JSON.stringify(items.map(toBackendDeliverablePayload)),
+  });
+  if (res.status === 401) throw new BackendUnauthorizedError();
+  if (!res.ok) throw new Error("Gagal menyinkronkan data konten ke server.");
+}
+
+export async function backendPatchDeliverable(
+  session: BackendAuthSession,
+  campaignId: string,
+  deliverableId: string,
+  patch: Partial<{
+    followers: number | null;
+    actual_views: number | null;
+    likes: number | null;
+    comments: number | null;
+    shares: number | null;
+    saves: number | null;
+    metrics_status: string;
+    metric_source: string;
+    remarks: string;
+  }>
+): Promise<void> {
+  const res = await fetch(
+    `${session.baseUrl}/api/campaigns/${campaignId}/deliverables/${deliverableId}`,
+    {
+      method: "PATCH",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${session.token}`,
+      },
+      body: JSON.stringify(patch),
+    }
+  );
+  if (res.status === 401) throw new BackendUnauthorizedError();
+  if (!res.ok) throw new Error("Gagal menyimpan perubahan metrik ke server.");
+}
+
 async function ensureBackendCampaignId(
   session: BackendAuthSession,
   campaignName: string
