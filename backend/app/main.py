@@ -486,49 +486,6 @@ def create_app(db_path: Path | None = None) -> FastAPI:
     ) -> dict[str, Any]:
         return get_scraper_budget_status()
 
-    def _compute_kol_tier(followers: int | None) -> str:
-        count = followers or 0
-        if count >= 1_000_000:
-            return "MEGA"
-        if count >= 100_000:
-            return "MACRO"
-        if count >= 50_000:
-            return "MID"
-        if count >= 10_000:
-            return "MICRO"
-        return "NANO"
-
-    def _sanitize_post_date(raw_date: str | None) -> str | None:
-        if not raw_date:
-            return None
-        cand = str(raw_date).strip()[:10]
-        if len(cand) == 10 and cand[4] == "-" and cand[7] == "-" and cand[:4].isdigit() and cand[5:7].isdigit() and cand[8:10].isdigit():
-            return cand
-        return None
-
-    def _to_deliverable_in(r: Any) -> DeliverableIn:
-        clean_user = (str(r.username or "").strip() or "creator")[:120]
-        clean_name = (str(r.kol_canonical_name or "").strip() or clean_user)[:200]
-        return DeliverableIn(
-            kol_canonical_name=clean_name,
-            username=clean_user,
-            platform=r.platform,
-            deliverable_type=r.deliverable_type,
-            followers=r.followers if r.followers is None or r.followers >= 0 else None,
-            tier=_compute_kol_tier(r.followers),
-            post_date=_sanitize_post_date(r.post_date),
-            link_post=r.link_post,
-            actual_views=r.actual_views if r.actual_views is None or r.actual_views >= 0 else None,
-            likes=r.likes if r.likes is None or r.likes >= 0 else None,
-            comments=r.comments if r.comments is None or r.comments >= 0 else None,
-            shares=r.shares if r.shares is None or r.shares >= 0 else None,
-            saves=r.saves if r.saves is None or r.saves >= 0 else None,
-            metrics_status=r.metrics_status,
-            metric_source=r.metric_source,
-            remarks=r.remarks,
-            last_updated_utc=r.last_updated_utc,
-        )
-
     @app.post("/api/campaigns/{campaign_id}/scrape")
     async def api_scrape_campaign(
         campaign_id: str,
@@ -548,13 +505,28 @@ def create_app(db_path: Path | None = None) -> FastAPI:
         )
 
         if body.save_to_campaign and results:
-            try:
-                api_upsert_deliverables(campaign_id, [_to_deliverable_in(r) for r in results], ctx)
-            except Exception as exc:
-                raise HTTPException(
-                    status_code=502,
-                    detail=f"Scraping berhasil tetapi gagal menyimpan ke database: {exc}",
-                ) from exc
+            deliverables = [
+                DeliverableIn(
+                    kol_canonical_name=r.kol_canonical_name,
+                    username=r.username,
+                    platform=r.platform,
+                    deliverable_type=r.deliverable_type,
+                    followers=r.followers,
+                    post_date=r.post_date,
+                    link_post=r.link_post,
+                    actual_views=r.actual_views,
+                    likes=r.likes,
+                    comments=r.comments,
+                    shares=r.shares,
+                    saves=r.saves,
+                    metrics_status=r.metrics_status,
+                    metric_source=r.metric_source,
+                    remarks=r.remarks,
+                    last_updated_utc=r.last_updated_utc,
+                )
+                for r in results
+            ]
+            api_upsert_deliverables(campaign_id, deliverables, ctx)
 
         return {
             "scraped_count": len(results),
@@ -629,13 +601,28 @@ def create_app(db_path: Path | None = None) -> FastAPI:
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
 
         if body.save_to_campaign and results:
-            try:
-                api_upsert_deliverables(campaign_id, [_to_deliverable_in(r) for r in results], ctx)
-            except Exception as exc:
-                raise HTTPException(
-                    status_code=502,
-                    detail=f"Scraping berhasil tetapi gagal menyimpan ke database: {exc}",
-                ) from exc
+            deliverables = [
+                DeliverableIn(
+                    kol_canonical_name=r.kol_canonical_name,
+                    username=r.username,
+                    platform=r.platform,
+                    deliverable_type=r.deliverable_type,
+                    followers=r.followers,
+                    post_date=r.post_date,
+                    link_post=r.link_post,
+                    actual_views=r.actual_views,
+                    likes=r.likes,
+                    comments=r.comments,
+                    shares=r.shares,
+                    saves=r.saves,
+                    metrics_status=r.metrics_status,
+                    metric_source=r.metric_source,
+                    remarks=r.remarks,
+                    last_updated_utc=r.last_updated_utc,
+                )
+                for r in results
+            ]
+            api_upsert_deliverables(campaign_id, deliverables, ctx)
 
         return {
             "scraped_count": len(results),

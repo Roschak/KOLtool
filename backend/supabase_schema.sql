@@ -145,3 +145,4 @@ CREATE POLICY deny_public_retention_logs ON public.retention_audit_logs FOR ALL 
 -- Opsional: Aktifkan pg_cron di Supabase (Database -> Extensions -> pg_cron)
 -- lalu jalankan baris di bawah agar otomatis jalan tiap jam 02:00 UTC:
 -- SELECT cron.schedule('kol_pulse_90d_cleanup', '0 2 * * *', 'SELECT public.run_campaign_retention_cleanup();');
+w

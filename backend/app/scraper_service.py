@@ -576,19 +576,9 @@ async def fetch_instagram_graph_api(
 
 def _parse_instagram_apify_item(item: dict[str, Any], raw_url: str, norm_url: str) -> ScrapedMetricResult:
     now_utc = utc_iso()
-    deliverable_type = (
-        "IG Reels" if _is_instagram_reel_item(item, raw_url) else "IG Post"
-    )
-    username = str(item.get("ownerUsername") or "ig_creator").strip().lstrip("@") or "ig_creator"
-    views = _to_int_or_none(
-        item.get("videoPlayCount")
-        if item.get("videoPlayCount") is not None
-        else (
-            item.get("videoViewCount")
-            if item.get("videoViewCount") is not None
-            else item.get("igPlayCount")
-        )
-    )
+    deliverable_type = "IG Reels" if "/reel/" in norm_url.lower() or "/reels/" in norm_url.lower() else "IG Post"
+    username = str(item.get("ownerUsername") or "ig_creator").strip().lstrip("@")
+    views = _to_int_or_none(item.get("videoPlayCount") or item.get("videoViewCount"))
     # Apify returns -1 or None when IG creator hides likes count
     raw_likes = item.get("likesCount")
     likes = None if raw_likes == -1 else _to_int_or_none(raw_likes)
@@ -596,7 +586,7 @@ def _parse_instagram_apify_item(item: dict[str, Any], raw_url: str, norm_url: st
     shares = _to_int_or_none(item.get("sharesCount") or item.get("reshareCount"))
     saves = _to_int_or_none(item.get("savesCount"))
     ts = str(item.get("timestamp") or "")
-    post_date = ts[:10] if len(ts) >= 10 and ts[:4].isdigit() else None
+    post_date = ts[:10] if len(ts) >= 10 else None
 
     hidden_likes = likes is None
     if hidden_likes:
@@ -611,7 +601,7 @@ def _parse_instagram_apify_item(item: dict[str, Any], raw_url: str, norm_url: st
 
     return ScrapedMetricResult(
         username=username,
-        kol_canonical_name=str(item.get("ownerFullName") or username).strip() or username,
+        kol_canonical_name=str(item.get("ownerFullName") or username).strip(),
         platform="Instagram",
         deliverable_type=deliverable_type,
         link_post=raw_url,
@@ -695,52 +685,6 @@ async def fetch_instagram_apify(
     norm_url = normalize_post_url(url)
     batch = await fetch_instagram_apify_batch(client, [(url, norm_url)], apify_token)
     return batch.get(norm_url)
-
-
-def _parse_clockworks_tiktok_item(item: dict[str, Any], raw_url: str, norm_url: str) -> ScrapedMetricResult:
-    """Parse clockworks/tiktok-scraper item including exact authorMeta.fans followers."""
-    now_utc = utc_iso()
-    author = item.get("authorMeta") if isinstance(item.get("authorMeta"), dict) else {}
-    username = str(author.get("name") or "tiktok_creator").strip().lstrip("@") or "tiktok_creator"
-    canonical = str(author.get("nickName") or username).strip() or username
-
-    views = _to_int_or_none(item.get("playCount"))
-    likes = _to_int_or_none(item.get("diggCount"))
-    comments = _to_int_or_none(item.get("commentCount"))
-    shares = _to_int_or_none(item.get("shareCount"))
-    saves = _to_int_or_none(item.get("collectCount"))
-    followers = _to_int_or_none(author.get("fans"))
-
-    iso_date = str(item.get("createTimeISO") or "").strip()
-    if len(iso_date) >= 10 and iso_date[:4].isdigit():
-        post_date: str | None = iso_date[:10]
-    else:
-        ts = _to_int_or_none(item.get("createTime"))
-        post_date = (
-            datetime.fromtimestamp(ts, tz=timezone.utc).strftime("%Y-%m-%d")
-            if ts
-            else None
-        )
-
-    return ScrapedMetricResult(
-        username=username,
-        kol_canonical_name=canonical,
-        platform="TikTok",
-        deliverable_type="TikTok",
-        link_post=raw_url,
-        normalized_url=norm_url,
-        followers=followers,
-        actual_views=views,
-        likes=likes,
-        comments=comments,
-        shares=shares,
-        saves=saves,
-        post_date=post_date,
-        metrics_status="complete" if views is not None else "partial",
-        metric_source="Clockworks TikTok Scraper (Auto)",
-        remarks="",
-        last_updated_utc=now_utc,
-    )
 
 
 def _extract_tt_video_id(url: str) -> str:
@@ -1530,22 +1474,15 @@ def _parse_instagram_profile_latest_post(
         f"https://www.instagram.com/p/{code}/" if code else f"https://www.instagram.com/{profile_username}/"
     )
     norm_url = normalize_post_url(raw_url)
-    deliverable_type = "IG Reels" if _is_instagram_reel_item(post, raw_url) else "IG Post"
+    ptype = str(post.get("type") or post.get("productType") or "").lower()
+    deliverable_type = "IG Reels" if ("video" in ptype or "clip" in ptype or "/reel/" in norm_url.lower()) else "IG Post"
 
-    views = _to_int_or_none(
-        post.get("videoPlayCount")
-        if post.get("videoPlayCount") is not None
-        else (
-            post.get("videoViewCount")
-            if post.get("videoViewCount") is not None
-            else post.get("igPlayCount")
-        )
-    )
+    views = _to_int_or_none(post.get("videoViewCount") or post.get("videoPlayCount"))
     raw_likes = post.get("likesCount")
     likes = None if raw_likes == -1 else _to_int_or_none(raw_likes)
     comments = _to_int_or_none(post.get("commentsCount"))
     ts = str(post.get("timestamp") or "")
-    post_date = ts[:10] if len(ts) >= 10 and ts[:4].isdigit() else None
+    post_date = ts[:10] if len(ts) >= 10 else None
 
     hidden_likes = likes is None
     if hidden_likes:
@@ -1558,11 +1495,9 @@ def _parse_instagram_profile_latest_post(
         status = "complete"
         remarks = ""
 
-    clean_user = profile_username.strip().lstrip("@") or "ig_creator"
-    clean_name = (profile_fullname or clean_user).strip() or clean_user
     return ScrapedMetricResult(
-        username=clean_user,
-        kol_canonical_name=clean_name,
+        username=profile_username,
+        kol_canonical_name=profile_fullname or profile_username,
         platform="Instagram",
         deliverable_type=deliverable_type,
         link_post=raw_url,
@@ -1581,257 +1516,6 @@ def _parse_instagram_profile_latest_post(
     )
 
 
-def _extract_tag_strings(raw_tags: Any) -> list[str]:
-    if not isinstance(raw_tags, list):
-        return []
-    out: list[str] = []
-    for entry in raw_tags:
-        if isinstance(entry, str) and entry.strip():
-            out.append(entry.strip())
-        elif isinstance(entry, dict):
-            val = str(entry.get("name") or entry.get("title") or "").strip()
-            if val:
-                out.append(val)
-    return out
-
-
-_AI_OR_ANIMAL_PATTERNS = re.compile(
-    r"(?:"
-    r"#ai\b|#aigenerated\b|#aiart\b|#aivideo\b|#aicontent\b|#aicreator\b|#aimodel\b|#aigirl\b|#aiboy\b|#aiindonesia\b|"
-    r"#virtualinfluencer\b|#vtuber\b|#3danimation\b|#cgi\b|#sora\b|#kling\b|#veo2\b|#veo3\b|"
-    r"#runwayml\b|#midjourney\b|#stablediffusion\b|#fluxai\b|#hailuo\b|#lumaai\b|#deepfake\b|#aigc\b|"
-    r"\bai\s+generated\b|\bai-generated\b|\bmade\s+with\s+ai\b|\bcreated\s+with\s+ai\b|\bgenerated\s+by\s+ai\b|"
-    r"\bdibuat\s+dengan\s+ai\b|\bkonten\s+ai\b|\bvideo\s+ai\b|\banimasi\s+ai\b|\bmodel\s+ai\b|\binfluencer\s+ai\b|"
-    r"\bcewek\s+ai\b|\bselebgram\s+ai\b|\bkarakter\s+ai\b|\btokoh\s+ai\b|\bvirtual\s+influencer\b|\bvirtual\s+human\b|"
-    r"\b(?:midjourney|stable\s*diffusion|stablediffusion|comfyui|kling\s*ai|sora\s*ai|hailuo\s*ai|luma\s*ai|heygen|synthesia|deepfake|vtuber|v-tuber|aigc|faceless\s+ai)\b|"
-    r"#cat\b|#cats\b|#catsoftiktok\b|#catsofinstagram\b|#kitten\b|#kucing\b|#kucinglucu\b|#kucinggemoy\b|#kucingoyen\b|"
-    r"#anabul\b|#pecintakucing\b|#catlover\b|#catlovers\b|"
-    r"#dog\b|#dogs\b|#dogsoftiktok\b|#dogsofinstagram\b|#puppy\b|#anjing\b|#anjinglucu\b|#doglover\b|#doglovers\b|"
-    r"#hewan\b|#hewanlucu\b|#satwa\b|#binatang\b|#pets\b|#petsoftiktok\b|#petsofinstagram\b|#animals\b|#wildlife\b|"
-    r"#bird\b|#burung\b|#hamster\b|#kelinci\b|#reptil\b|#capybara\b|"
-    r"\b(?:kucing\s+lucu|kucing\s+gemoy|kucing\s+oyen|kucing\s+oren|anabul|meong|meow|anjing\s+lucu|hewan\s+lucu|"
-    r"hewan\s+peliharaan|pecinta\s+kucing|pecinta\s+anjing|pecinta\s+hewan|cat\s+lover|cat\s+lovers|"
-    r"dog\s+lover|dog\s+lovers|pet\s+shop|petshop|kicau\s+mania|ikan\s+cupang|ikan\s+koi|hounddog|hound\s+dog)\b"
-    r")",
-    re.IGNORECASE,
-)
-
-_HANDLE_AI_OR_ANIMAL_RE = re.compile(
-    r"(?:^|[._\s-])(?:ai|aigc|aigenerated|aimodel|vtuber|kucing|anabul|meong|anjing|hewan|satwa|petshop|catsoftiktok|dogsoftiktok|petlover|catlover|doglover)(?:$|[._\s-])",
-    re.IGNORECASE,
-)
-
-_ALT_NON_HUMAN_RE = re.compile(
-    r"\b(?:cartoon|illustration|anime|3d\s+render|cgi|cat|kitten|dog|puppy|animal|bird|pet|pets|rabbit|bunny|hamster|monkey|gorilla|lion|tiger|bear|panda|capybara|snake|reptile|frog|fish)\b",
-    re.IGNORECASE,
-)
-
-_CATEGORY_NON_HUMAN_RE = re.compile(
-    r"\b(?:pet|pets|animal|animals|veterinarian|pet\s+store|pet\s+service|zoo|animal\s+shelter|virtual\s+creator)\b",
-    re.IGNORECASE,
-)
-
-_NON_LATIN_FOREIGN_SCRIPT_RE = re.compile(
-    r"[\u0400-\u04FF\u0600-\u06FF\u0E00-\u0E7F\u3040-\u30FF\u4E00-\u9FFF\uAC00-\uD7AF\u0900-\u097F]"
-)
-
-_INDONESIAN_LOCATION_WORDS = {
-    "indonesia",
-    "id",
-    "jakarta",
-    "bandung",
-    "surabaya",
-    "medan",
-    "bali",
-    "yogyakarta",
-    "jogja",
-    "semarang",
-    "makassar",
-    "palembang",
-    "tangerang",
-    "bekasi",
-    "depok",
-    "bogor",
-    "malang",
-    "solo",
-    "denpasar",
-    "batam",
-    "pekanbaru",
-    "sidoarjo",
-    "cikarang",
-    "karawang",
-}
-
-_FOREIGN_NON_ID_PLACE_RE = re.compile(
-    r"\b(?:malaysia|kuala\s+lumpur|selangor|penang|johor|sarawak|sabah|singapore|singapura|brunei|"
-    r"thailand|bangkok|vietnam|philippines|manila|united\s+states|london|paris|tokyo|seoul|"
-    r"ringgit|korang|awak|macam\s+ni|kat\s+sini)\b",
-    re.IGNORECASE,
-)
-
-_INDONESIAN_HANDLE_OR_TAG_RE = re.compile(
-    r"(?:indonesia|indo|jakarta|bandung|surabaya|jogja|yogyakarta|bali|medan|semarang|makassar|"
-    r"selebgram|racunshopee|fypindo|reelsindo|skincareindo|_id$|\.id$|\.idn$|_idn$|_indo$|^id_)",
-    re.IGNORECASE,
-)
-
-_INDONESIAN_TEXT_RE = re.compile(
-    r"(?:"
-    r"\b(?:yang|dan|ini|itu|aku|kamu|kita|kami|saya|gue|gw|loe|lu|banget|bgt|gak|nggak|ngga|ga|enggak|"
-    r"aja|udah|sudah|belum|lagi|mau|bisa|buat|untuk|dari|sama|dengan|karena|kalau|kalo|tapi|juga|jadi|"
-    r"yuk|nih|sih|dong|deh|kok|bang|kak|kakak|mba|mbak|mas|bund|bunda|rek|wkwk|hehe|anjir|goks|mantul|"
-    r"spill|racun|rekomendasi|jujur|murah|harganya|diskon|promo|keranjang|cek|beli|pakai|pake|bikin|"
-    r"cocok|bagus|cakep|kece|glowing|cerahan|jerawat|bopeng|komedo|kulit|wajah|muka|badan|"
-    r"endorse|jakarta|bandung|surabaya|bali|jogja|yogyakarta|medan|semarang|makassar|palembang|"
-    r"indo|indonesia|rupiah|idr|shopee|tokopedia|tiktokshop|blibli|lazada|selebgram|konten|kreator|"
-    r"tukartambah|terbaik|terbaru|wajib)\b|"
-    r"#(?:fypindo|fypindonesia|tiktokindonesia|reelsindonesia|indonesia|selebgramindonesia|racunshopee|kontenkreator)\b"
-    r")",
-    re.IGNORECASE,
-)
-
-
-def _is_non_human_or_ai_content(
-    text: str,
-    username: str = "",
-    full_name: str = "",
-    is_aigc: bool = False,
-    *,
-    hashtags: list[str] | None = None,
-    alt_text: str = "",
-    category: str = "",
-) -> bool:
-    """Return True if the item/profile appears to be AI-generated or animal/non-human content."""
-    if is_aigc:
-        return True
-    if alt_text and _ALT_NON_HUMAN_RE.search(alt_text):
-        return True
-    if category and _CATEGORY_NON_HUMAN_RE.search(category):
-        return True
-    if username and _HANDLE_AI_OR_ANIMAL_RE.search(username):
-        return True
-    if full_name and _HANDLE_AI_OR_ANIMAL_RE.search(full_name):
-        return True
-
-    tag_tokens = " ".join(
-        f"#{t.lstrip('#')} {t.lstrip('#').replace('_', ' ')}" for t in (hashtags or []) if t
-    )
-    norm_text = re.sub(r"[_]+", " ", text or "")
-    combined = f"{text} {norm_text} {tag_tokens} {username} {full_name}".strip()
-    if not combined:
-        return False
-    return bool(_AI_OR_ANIMAL_PATTERNS.search(combined))
-
-
-def _is_indonesian_content(
-    text: str,
-    region: str = "",
-    location: str = "",
-    username: str = "",
-    full_name: str = "",
-    *,
-    text_language: str = "",
-    hashtags: list[str] | None = None,
-    mentions: list[str] | None = None,
-) -> bool:
-    """Return True if the item/profile has Indonesian creator/content signals and no foreign region."""
-    reg = region.strip().lower()
-    if reg:
-        if len(reg) == 2 and reg != "id":
-            return False
-
-    lang = text_language.strip().lower()
-    if lang and lang not in ("id", "in", "en", "ms", "jv", "su", "und"):
-        return False
-
-    loc = location.strip().lower()
-    has_id_location = bool(
-        loc and any(city in loc for city in _INDONESIAN_LOCATION_WORDS if len(city) > 2)
-    )
-
-    tag_list = [t.strip().lstrip("#") for t in (hashtags or []) if t and t.strip()]
-    mention_list = [m.strip().lstrip("@") for m in (mentions or []) if m and m.strip()]
-    has_id_handle_or_tag = any(
-        _INDONESIAN_HANDLE_OR_TAG_RE.search(tok)
-        for tok in ([username.strip().lstrip("@"), *tag_list, *mention_list])
-        if tok
-    )
-
-    raw_text_blob = " ".join([text, " ".join(tag_list), " ".join(mention_list)]).strip()
-    spaced_blob = re.sub(r"[_.#@/,-]+", " ", f"{raw_text_blob} {username} {full_name}").strip()
-
-    has_foreign_place = bool(
-        _FOREIGN_NON_ID_PLACE_RE.search(f"{loc} {spaced_blob}")
-    )
-    has_explicit_id_place = has_id_location or has_id_handle_or_tag or bool(
-        re.search(r"\b(?:indonesia|jakarta|bandung|surabaya|jogja|yogyakarta|bali|medan|idr|rp|shopee\.co\.id)\b", spaced_blob, re.I)
-    )
-    if has_foreign_place and not has_explicit_id_place:
-        return False
-
-    has_indonesian_words = bool(_INDONESIAN_TEXT_RE.search(spaced_blob))
-    has_strong_id_signal = (
-        reg in _INDONESIAN_LOCATION_WORDS
-        or lang in ("id", "in", "jv", "su")
-        or has_id_location
-        or has_id_handle_or_tag
-        or has_indonesian_words
-    )
-
-    # Check non-Latin foreign script on actual caption/text/location (or full_name only if no strong ID signal)
-    caption_has_foreign_script = bool(_NON_LATIN_FOREIGN_SCRIPT_RE.search(raw_text_blob))
-    if caption_has_foreign_script and not (has_indonesian_words or has_id_handle_or_tag or has_id_location):
-        return False
-    if _NON_LATIN_FOREIGN_SCRIPT_RE.search(f"{username} {full_name}") and not has_strong_id_signal:
-        return False
-
-    if lang == "ms" and not (reg == "id" or has_id_location or has_id_handle_or_tag or has_indonesian_words):
-        return False
-
-    return has_strong_id_signal
-
-
-def _has_id_query_marker(query: str) -> bool:
-    low = query.strip().lower()
-    return any(
-        k in low
-        for k in (
-            "indonesia",
-            "indo",
-            "jakarta",
-            "bandung",
-            "surabaya",
-            "bali",
-            "jogja",
-            "yogyakarta",
-            "medan",
-            "lokal",
-            "shopee",
-            "racun",
-        )
-    )
-
-
-def _format_apify_http_error(actor_label: str, status_code: int) -> str:
-    if status_code in (401, 403):
-        return f"{actor_label}: APIFY_API_TOKEN tidak valid atau akses ditolak (HTTP {status_code})."
-    if status_code == 402:
-        return f"{actor_label}: Kuota/kredit Apify sudah habis (HTTP 402)."
-    if status_code == 429:
-        return f"{actor_label}: Rate limit Apify tercapai (HTTP 429), coba lagi beberapa saat."
-    return f"{actor_label}: Gagal menghubungi Apify (HTTP {status_code})."
-
-
-def _is_instagram_reel_item(item: dict[str, Any], raw_url: str) -> bool:
-    """Return True if an Apify Instagram item represents a Reel or video."""
-    url_lower = raw_url.lower()
-    if "/reel/" in url_lower or "/reels/" in url_lower:
-        return True
-    product_type = str(item.get("productType") or "").strip().lower()
-    item_type = str(item.get("type") or "").strip().lower()
-    return product_type == "clips" or item_type == "video" or bool(item.get("isVideo"))
-
-
 async def auto_discover_and_scrape(
     mode: str,
     queries: list[str],
@@ -1841,12 +1525,12 @@ async def auto_discover_and_scrape(
     force_refresh: bool = False,
 ) -> tuple[list[ScrapedMetricResult], int]:
     """
-    Zero-link 1-click auto-discovery scraper (Indonesian Real-Human KOLs & IG Reels):
-    - TikTok: uses clockworks/tiktok-scraper (proxyCountryCode='ID', includes followers + textLanguage)
-      with apidojo/tiktok-scraper (location='ID') fallback.
-    - Instagram: uses apify/instagram-search-scraper (searchType='popular' Reels) localized to Indonesia
-      with apify/instagram-scraper Indonesian hashtag Reels fallback, or instagram-profile-scraper for usernames.
-    - Enforces strict AI-generated / animal / non-Indonesian rejection on both platforms.
+    Zero-link 1-click auto-discovery scraper using Apify:
+    - mode='keyword': searches TikTok (apidojo/tiktok-scraper keywords) and Instagram
+      (#tag -> apify/instagram-scraper tags, or keyword -> apify/instagram-search-scraper).
+    - mode='usernames': fetches latest posts & followers by KOL handles via
+      apify/instagram-profile-scraper and apidojo/tiktok-scraper startUrls.
+    Protected by strict max_items cap (1..20), 6h TTL cache, and daily budget guard.
     """
     clean_mode = "usernames" if mode.strip().lower() == "usernames" else "keyword"
     clean_queries = [q.strip() for q in queries if q.strip()]
@@ -1881,195 +1565,55 @@ async def auto_discover_and_scrape(
                 return cached_list, 0
 
     collected: list[ScrapedMetricResult] = []
-    platform_errors: list[str] = []
-
     async with httpx.AsyncClient() as client:
         if "tiktok" in clean_platforms:
             allowed_tt = _reserve_apify_budget(capped_items)
             if allowed_tt > 0:
-                tt_added = 0
                 if clean_mode == "usernames":
-                    handles = [q.lstrip("@") for q in clean_queries if q.lstrip("@")]
-                    cw_input: dict[str, Any] = {
-                        "profiles": handles,
-                        "resultsPerPage": max(1, allowed_tt // max(1, len(handles))),
-                        "profileSorting": "latest",
-                        "proxyCountryCode": "ID",
-                        "shouldDownloadVideos": False,
-                        "shouldDownloadCovers": False,
-                        "shouldDownloadAvatars": False,
-                        "scrapeRelatedVideos": False,
+                    handles = [q.lstrip("@") for q in clean_queries]
+                    tt_input: dict[str, Any] = {
+                        "startUrls": [f"https://www.tiktok.com/@{h}" for h in handles],
+                        "maxItems": allowed_tt,
+                        "includeSearchKeywords": False,
                     }
                 else:
-                    search_terms = [q.lstrip("#") for q in clean_queries if q.lstrip("#")]
-                    cw_input = {
-                        "searchQueries": search_terms[:2],
-                        "resultsPerPage": min(25, max(12, allowed_tt * 4)),
-                        "proxyCountryCode": "ID",
-                        "shouldDownloadVideos": False,
-                        "shouldDownloadCovers": False,
-                        "shouldDownloadAvatars": False,
-                        "scrapeRelatedVideos": False,
+                    tt_input = {
+                        "keywords": clean_queries,
+                        "sortType": "RELEVANCE",
+                        "dateRange": "DEFAULT",
+                        "maxItems": allowed_tt,
+                        "includeSearchKeywords": False,
                     }
                 try:
                     resp = await client.post(
-                        "https://api.apify.com/v2/acts/clockworks~tiktok-scraper/run-sync-get-dataset-items",
+                        "https://api.apify.com/v2/acts/apidojo~tiktok-scraper/run-sync-get-dataset-items",
                         params={"token": eff_token},
-                        json=cw_input,
+                        json=tt_input,
                         timeout=90.0,
                     )
-                    if resp.status_code >= 400:
-                        platform_errors.append(_format_apify_http_error("TikTok Scraper", resp.status_code))
-                    elif isinstance(resp.json(), list):
-                        for item in resp.json():
-                            if tt_added >= allowed_tt:
-                                break
-                            if not isinstance(item, dict) or item.get("noResults"):
+                    if resp.status_code < 400 and isinstance(resp.json(), list):
+                        for item in resp.json()[:allowed_tt]:
+                            if not isinstance(item, dict):
                                 continue
-                            author = item.get("authorMeta") if isinstance(item.get("authorMeta"), dict) else {}
-                            handle = str(author.get("name") or "").strip().lstrip("@")
-                            cname = str(author.get("nickName") or "").strip()
-                            caption = str(item.get("text") or "").strip()
-                            bio = str(author.get("signature") or "").strip()
-                            tags = _extract_tag_strings(item.get("hashtags"))
-                            loc_created = str(item.get("locationCreated") or "").strip()
-                            text_lang = str(item.get("textLanguage") or "").strip()
-                            is_aigc = bool(
-                                item.get("isAIGC")
-                                or item.get("aiGenerated")
-                                or item.get("is_ai_generated")
-                                or item.get("aigcInfo")
-                                or item.get("aigcDescription")
-                            )
-                            if _is_non_human_or_ai_content(
-                                f"{caption} {bio}",
-                                handle,
-                                cname,
-                                is_aigc=is_aigc,
-                                hashtags=tags,
-                            ):
-                                continue
-                            if not _is_indonesian_content(
-                                f"{caption} {bio}",
-                                region=loc_created,
-                                username=handle,
-                                full_name=cname,
-                                text_language=text_lang,
-                                hashtags=tags,
-                            ):
-                                continue
-                            vid = str(item.get("id") or "").strip()
-                            raw_u = str(item.get("webVideoUrl") or "").strip() or (
-                                f"https://www.tiktok.com/@{handle}/video/{vid}" if handle and vid else ""
+                            vid = str(item.get("id") or "")
+                            ch = item.get("channel") if isinstance(item.get("channel"), dict) else {}
+                            handle = str(ch.get("username") or "").strip().lstrip("@")
+                            raw_u = (
+                                str(item.get("postPage") or item.get("webVideoUrl") or "").strip()
+                                or (f"https://www.tiktok.com/@{handle}/video/{vid}" if handle and vid else str(item.get("inputSource") or ""))
                             )
                             if raw_u:
-                                parsed = _parse_clockworks_tiktok_item(item, raw_u, normalize_post_url(raw_u))
+                                parsed = _parse_apidojo_tiktok_item(item, raw_u, normalize_post_url(raw_u))
                                 if parsed.actual_views is not None or parsed.likes is not None:
                                     collected.append(parsed)
-                                    tt_added += 1
-                except httpx.TimeoutException:
-                    platform_errors.append("TikTok Scraper: Timeout menghubungi Apify.")
-                except Exception as exc:
-                    platform_errors.append(f"TikTok Scraper: {exc.__class__.__name__}")
-
-                # Fallback to Apidojo TikTok Scraper (with valid `location: "ID"`) only if Clockworks yielded 0
-                if tt_added == 0:
-                    if clean_mode == "usernames":
-                        handles = [q.lstrip("@") for q in clean_queries if q.lstrip("@")]
-                        tt_input: dict[str, Any] = {
-                            "startUrls": [f"https://www.tiktok.com/@{h}" for h in handles],
-                            "maxItems": allowed_tt,
-                            "includeSearchKeywords": False,
-                        }
-                    else:
-                        localized_kw = [
-                            q if _has_id_query_marker(q) else f"{q.lstrip('#')} indonesia"
-                            for q in clean_queries
-                        ]
-                        tt_input = {
-                            "keywords": localized_kw[:2],
-                            "sortType": "RELEVANCE",
-                            "dateRange": "DEFAULT",
-                            "location": "ID",
-                            "maxItems": min(30, max(10, allowed_tt * 4)),
-                            "includeSearchKeywords": False,
-                        }
-                    try:
-                        resp = await client.post(
-                            "https://api.apify.com/v2/acts/apidojo~tiktok-scraper/run-sync-get-dataset-items",
-                            params={"token": eff_token},
-                            json=tt_input,
-                            timeout=90.0,
-                        )
-                        if resp.status_code >= 400:
-                            platform_errors.append(_format_apify_http_error("TikTok Fallback", resp.status_code))
-                        elif isinstance(resp.json(), list):
-                            for item in resp.json():
-                                if tt_added >= allowed_tt:
-                                    break
-                                if not isinstance(item, dict) or item.get("noResults"):
-                                    continue
-                                vid = str(item.get("id") or "")
-                                ch = item.get("channel") if isinstance(item.get("channel"), dict) else {}
-                                author = item.get("authorMeta") if isinstance(item.get("authorMeta"), dict) else {}
-                                handle = str(ch.get("username") or author.get("name") or "").strip().lstrip("@")
-                                cname = str(ch.get("name") or author.get("nickName") or "").strip()
-                                caption = str(item.get("title") or item.get("text") or item.get("desc") or "").strip()
-                                bio = str(ch.get("bio") or author.get("signature") or "").strip()
-                                tags = _extract_tag_strings(item.get("hashtags"))
-                                region = str(
-                                    item.get("locationCreated")
-                                    or ch.get("region")
-                                    or author.get("region")
-                                    or item.get("region")
-                                    or ""
-                                ).strip()
-                                is_aigc = bool(
-                                    item.get("isAIGC")
-                                    or item.get("aiGenerated")
-                                    or item.get("is_ai_generated")
-                                    or item.get("aigcInfo")
-                                )
-                                if _is_non_human_or_ai_content(
-                                    f"{caption} {bio}",
-                                    handle,
-                                    cname,
-                                    is_aigc=is_aigc,
-                                    hashtags=tags,
-                                ):
-                                    continue
-                                if not _is_indonesian_content(
-                                    f"{caption} {bio}",
-                                    region=region,
-                                    username=handle,
-                                    full_name=cname,
-                                    text_language=str(item.get("textLanguage") or ""),
-                                    hashtags=tags,
-                                ):
-                                    continue
-                                raw_u = (
-                                    str(item.get("postPage") or item.get("webVideoUrl") or "").strip()
-                                    or (
-                                        f"https://www.tiktok.com/@{handle}/video/{vid}"
-                                        if handle and vid
-                                        else str(item.get("inputSource") or "")
-                                    )
-                                )
-                                if raw_u:
-                                    parsed = _parse_apidojo_tiktok_item(item, raw_u, normalize_post_url(raw_u))
-                                    if parsed.actual_views is not None or parsed.likes is not None:
-                                        collected.append(parsed)
-                                        tt_added += 1
-                    except httpx.TimeoutException:
-                        platform_errors.append("TikTok Fallback: Timeout menghubungi Apify.")
-                    except Exception as exc:
-                        platform_errors.append(f"TikTok Fallback: {exc.__class__.__name__}")
+                except Exception:
+                    pass
 
         if "instagram" in clean_platforms:
             allowed_ig = _reserve_apify_budget(capped_items)
             if allowed_ig > 0:
                 if clean_mode == "usernames":
-                    handles = [q.lstrip("@") for q in clean_queries if q.lstrip("@")]
+                    handles = [q.lstrip("@") for q in clean_queries]
                     try:
                         resp = await client.post(
                             "https://api.apify.com/v2/acts/apify~instagram-profile-scraper/run-sync-get-dataset-items",
@@ -2077,167 +1621,94 @@ async def auto_discover_and_scrape(
                             json={"usernames": handles},
                             timeout=90.0,
                         )
-                        if resp.status_code >= 400:
-                            platform_errors.append(_format_apify_http_error("Instagram Profile", resp.status_code))
-                        elif isinstance(resp.json(), list):
+                        if resp.status_code < 400 and isinstance(resp.json(), list):
                             per_user = max(1, allowed_ig // max(1, len(handles)))
                             for prof in resp.json():
-                                if not isinstance(prof, dict) or prof.get("error"):
+                                if not isinstance(prof, dict):
                                     continue
                                 uname = str(prof.get("username") or "ig_creator").strip().lstrip("@")
                                 fname = str(prof.get("fullName") or uname).strip()
-                                bio = str(prof.get("biography") or "").strip()
-                                bcat = str(prof.get("businessCategoryName") or "").strip()
                                 flw = _to_int_or_none(prof.get("followersCount"))
                                 latest_posts = [p for p in (prof.get("latestPosts") or []) if isinstance(p, dict)]
-
-                                if _is_non_human_or_ai_content(bio, uname, fname, category=bcat):
-                                    continue
-
-                                all_post_text = " ".join(str(p.get("caption") or "") for p in latest_posts[:5])
-                                all_post_tags = [t for p in latest_posts[:5] for t in _extract_tag_strings(p.get("hashtags"))]
-                                all_post_mentions = [m for p in latest_posts[:5] for m in _extract_tag_strings(p.get("mentions"))]
-                                all_post_loc = " ".join(str(p.get("locationName") or "") for p in latest_posts[:5])
-                                if not _is_indonesian_content(
-                                    f"{bio} {all_post_text}",
-                                    location=all_post_loc,
-                                    username=uname,
-                                    full_name=fname,
-                                    hashtags=all_post_tags,
-                                    mentions=all_post_mentions,
-                                ):
-                                    continue
-
-                                added_for_user = 0
-                                for p in latest_posts:
-                                    if added_for_user >= per_user:
-                                        break
-                                    raw_pu = str(p.get("url") or f"https://www.instagram.com/p/{p.get('shortCode')}/")
-                                    if not _is_instagram_reel_item(p, raw_pu):
-                                        continue
-                                    p_cap = str(p.get("caption") or "").strip()
-                                    p_alt = str(p.get("alt") or "").strip()
-                                    p_tags = _extract_tag_strings(p.get("hashtags"))
-                                    if _is_non_human_or_ai_content(p_cap, uname, fname, hashtags=p_tags, alt_text=p_alt):
-                                        continue
-                                    collected.append(_parse_instagram_profile_latest_post(p, uname, fname, flw))
-                                    added_for_user += 1
-                    except httpx.TimeoutException:
-                        platform_errors.append("Instagram Profile: Timeout menghubungi Apify.")
-                    except Exception as exc:
-                        platform_errors.append(f"Instagram Profile: {exc.__class__.__name__}")
-                else:
-                    ig_found = 0
-                    base_q = clean_queries[0].lstrip("#").strip()
-                    popular_query = base_q if _has_id_query_marker(base_q) else f"{base_q} indonesia"
-                    try:
-                        resp = await client.post(
-                            "https://api.apify.com/v2/acts/apify~instagram-search-scraper/run-sync-get-dataset-items",
-                            params={"token": eff_token},
-                            json={
-                                "search": popular_query,
-                                "searchType": "popular",
-                                "searchLimit": min(25, max(12, allowed_ig * 4)),
-                            },
-                            timeout=90.0,
-                        )
-                        if resp.status_code >= 400:
-                            platform_errors.append(_format_apify_http_error("Instagram Reels Search", resp.status_code))
-                        elif isinstance(resp.json(), list):
-                            for item in resp.json():
-                                if ig_found >= allowed_ig:
-                                    break
-                                if not isinstance(item, dict) or not (item.get("shortCode") or item.get("url")):
-                                    continue
-                                raw_u = str(item.get("url") or f"https://www.instagram.com/p/{item.get('shortCode')}/")
-                                if not _is_instagram_reel_item(item, raw_u):
-                                    continue
-                                uname = str(item.get("ownerUsername") or "").strip().lstrip("@")
-                                fname = str(item.get("ownerFullName") or "").strip()
-                                caption = str(item.get("caption") or "").strip()
-                                alt_text = str(item.get("alt") or "").strip()
-                                loc = str(item.get("locationName") or "").strip()
-                                tags = _extract_tag_strings(item.get("hashtags"))
-                                mentions = _extract_tag_strings(item.get("mentions"))
-                                if _is_non_human_or_ai_content(
-                                    caption, uname, fname, hashtags=tags, alt_text=alt_text
-                                ):
-                                    continue
-                                if not _is_indonesian_content(
-                                    caption,
-                                    location=loc,
-                                    username=uname,
-                                    full_name=fname,
-                                    hashtags=tags,
-                                    mentions=mentions,
-                                ):
-                                    continue
-                                collected.append(_parse_instagram_apify_item(item, raw_u, normalize_post_url(raw_u)))
-                                ig_found += 1
-                    except httpx.TimeoutException:
-                        platform_errors.append("Instagram Reels Search: Timeout menghubungi Apify.")
-                    except Exception as exc:
-                        platform_errors.append(f"Instagram Reels Search: {exc.__class__.__name__}")
-
-                    if ig_found < allowed_ig:
-                        tag_urls: list[str] = []
-                        for q in clean_queries:
-                            slug = re.sub(r"[^a-zA-Z0-9_]", "", q.lstrip("#").lower())
-                            if not slug:
-                                continue
-                            if not _has_id_query_marker(slug):
-                                tag_urls.append(f"https://www.instagram.com/explore/tags/{slug}indonesia/")
-                            tag_urls.append(f"https://www.instagram.com/explore/tags/{slug}/")
-                        tag_urls = list(dict.fromkeys(tag_urls))[:2]
-                        if tag_urls:
-                            try:
-                                resp = await client.post(
-                                    "https://api.apify.com/v2/acts/apify~instagram-scraper/run-sync-get-dataset-items",
-                                    params={"token": eff_token},
-                                    json={
-                                        "directUrls": tag_urls,
-                                        "resultsType": "posts",
-                                        "resultsLimit": min(30, max(15, (allowed_ig - ig_found) * 5)),
-                                    },
-                                    timeout=90.0,
-                                )
-                                if resp.status_code >= 400:
-                                    platform_errors.append(_format_apify_http_error("Instagram Hashtag", resp.status_code))
-                                elif isinstance(resp.json(), list):
-                                    for item in resp.json():
-                                        if ig_found >= allowed_ig:
-                                            break
-                                        if not isinstance(item, dict) or not (item.get("shortCode") or item.get("url")):
-                                            continue
-                                        raw_u = str(item.get("url") or f"https://www.instagram.com/p/{item.get('shortCode')}/")
-                                        if not _is_instagram_reel_item(item, raw_u):
-                                            continue
-                                        uname = str(item.get("ownerUsername") or "").strip().lstrip("@")
-                                        fname = str(item.get("ownerFullName") or "").strip()
-                                        caption = str(item.get("caption") or "").strip()
-                                        alt_text = str(item.get("alt") or "").strip()
-                                        loc = str(item.get("locationName") or "").strip()
-                                        tags = _extract_tag_strings(item.get("hashtags"))
-                                        mentions = _extract_tag_strings(item.get("mentions"))
-                                        if _is_non_human_or_ai_content(
-                                            caption, uname, fname, hashtags=tags, alt_text=alt_text
-                                        ):
-                                            continue
-                                        if not _is_indonesian_content(
-                                            caption,
-                                            location=loc,
+                                if latest_posts:
+                                    for p in latest_posts[:per_user]:
+                                        collected.append(_parse_instagram_profile_latest_post(p, uname, fname, flw))
+                                elif flw is not None or prof.get("id"):
+                                    collected.append(
+                                        ScrapedMetricResult(
                                             username=uname,
-                                            full_name=fname,
-                                            hashtags=tags,
-                                            mentions=mentions,
-                                        ):
-                                            continue
+                                            kol_canonical_name=fname,
+                                            platform="Instagram",
+                                            deliverable_type="IG Profile",
+                                            link_post=str(prof.get("url") or f"https://www.instagram.com/{uname}/"),
+                                            normalized_url=normalize_post_url(f"https://www.instagram.com/{uname}/"),
+                                            followers=flw,
+                                            actual_views=None,
+                                            likes=None,
+                                            comments=None,
+                                            shares=None,
+                                            saves=None,
+                                            post_date=None,
+                                            metrics_status="partial",
+                                            metric_source="Apify Instagram Profile Scraper (Auto)",
+                                            remarks=f"Profil IG @{uname} ditemukan ({flw or 0:,} followers), namun tidak ada postingan publik terbaru.",
+                                            last_updated_utc=utc_iso(),
+                                        )
+                                    )
+                    except Exception:
+                        pass
+                else:
+                    tag_urls = [
+                        f"https://www.instagram.com/explore/tags/{re.sub(r'[^a-zA-Z0-9_]', '', q.lstrip('#').lower())}/"
+                        for q in clean_queries
+                    ]
+                    tag_urls = [u for u in tag_urls if not u.endswith("/explore/tags//")]
+                    ig_found = 0
+                    if tag_urls:
+                        try:
+                            resp = await client.post(
+                                "https://api.apify.com/v2/acts/apify~instagram-scraper/run-sync-get-dataset-items",
+                                params={"token": eff_token},
+                                json={
+                                    "directUrls": tag_urls[:2],
+                                    "resultsType": "posts",
+                                    "resultsLimit": allowed_ig,
+                                },
+                                timeout=90.0,
+                            )
+                            if resp.status_code < 400 and isinstance(resp.json(), list):
+                                for item in resp.json()[:allowed_ig]:
+                                    if isinstance(item, dict) and (item.get("shortCode") or item.get("url")):
+                                        raw_u = str(item.get("url") or f"https://www.instagram.com/p/{item.get('shortCode')}/")
                                         collected.append(_parse_instagram_apify_item(item, raw_u, normalize_post_url(raw_u)))
                                         ig_found += 1
-                            except httpx.TimeoutException:
-                                platform_errors.append("Instagram Hashtag: Timeout menghubungi Apify.")
-                            except Exception as exc:
-                                platform_errors.append(f"Instagram Hashtag: {exc.__class__.__name__}")
+                        except Exception:
+                            pass
+
+                    if ig_found == 0:
+                        try:
+                            resp = await client.post(
+                                "https://api.apify.com/v2/acts/apify~instagram-search-scraper/run-sync-get-dataset-items",
+                                params={"token": eff_token},
+                                json={
+                                    "search": clean_queries[0],
+                                    "searchType": "user",
+                                    "searchLimit": min(2, allowed_ig),
+                                },
+                                timeout=90.0,
+                            )
+                            if resp.status_code < 400 and isinstance(resp.json(), list):
+                                for prof in resp.json():
+                                    if not isinstance(prof, dict):
+                                        continue
+                                    uname = str(prof.get("username") or "ig_creator").strip().lstrip("@")
+                                    fname = str(prof.get("fullName") or uname).strip()
+                                    flw = _to_int_or_none(prof.get("followersCount"))
+                                    for p in (prof.get("latestPosts") or [])[:max(1, allowed_ig // 2)]:
+                                        if isinstance(p, dict):
+                                            collected.append(_parse_instagram_profile_latest_post(p, uname, fname, flw))
+                        except Exception:
+                            pass
 
     # Deduplicate discovered posts by normalized_url and enrich missing followers
     seen_urls: set[str] = set()
@@ -2249,9 +1720,6 @@ async def auto_discover_and_scrape(
             continue
         seen_urls.add(item.normalized_url)
         deduped_raw.append(item)
-
-    if not deduped_raw and platform_errors:
-        raise ValueError(" | ".join(dict.fromkeys(platform_errors)))
 
     async with httpx.AsyncClient() as enrich_client:
         deduped = await _enrich_missing_followers(enrich_client, deduped_raw, eff_token)

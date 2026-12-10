@@ -124,7 +124,7 @@ export function AutoScraperPage({
       const unavailableCount = res.items.filter((i) => i.metricsStatus === "unavailable").length;
       if (res.items.length === 0) {
         setErrorMsg(
-          `Tidak ditemukan konten influencer Indonesia real (non-AI, non-hewan, khusus Reels/TikTok ID) untuk pencarian tersebut. Coba kata kunci brand/kategori Indonesia yang spesifik (mis. skincare, sunscreen, hijab, kuliner) atau username KOL Indonesia aktif.`
+          `Tidak ditemukan postingan publik untuk pencarian tersebut (kemungkinan akun belum punya post, bersifat private, atau kata kunci belum ada hasil). Coba username KOL aktif (mis. suwongsofamily, mattos_fan) atau hashtag brand (mis. #skincare).`
         );
         return;
       }
