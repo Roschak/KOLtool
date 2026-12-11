@@ -1156,6 +1156,15 @@ def test_one_click_auto_discover_no_link_endpoint(monkeypatch: Any, tmp_path: Pa
     assert body["results"][0]["actual_views"] == 128400
     assert body["results"][0]["username"] == "cicaplast_creator"
 
+    # Zero-input auto discovery without hashtag, keyword, or username must succeed (HTTP 200)
+    resp_auto = client.post(
+        f"/api/campaigns/{camp['id']}/auto-scrape",
+        json={"mode": "auto", "queries": [], "platforms": ["tiktok", "instagram"], "max_items": 5},
+        headers={"Authorization": f"Bearer {tok}"},
+    )
+    assert resp_auto.status_code == 200
+    assert resp_auto.json()["scraped_count"] == 1
+
     # Verify item was saved into the campaign folder automatically
     saved = client.get(
         f"/api/campaigns/{camp['id']}/deliverables",

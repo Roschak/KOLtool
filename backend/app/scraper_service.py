@@ -1516,6 +1516,50 @@ def _parse_instagram_profile_latest_post(
     )
 
 
+def _parse_clockworks_tiktok_item(item: dict[str, Any], raw_url: str, norm_url: str) -> ScrapedMetricResult:
+    now_utc = utc_iso()
+    author = item.get("authorMeta") if isinstance(item.get("authorMeta"), dict) else {}
+    username = str(author.get("name") or "tiktok_creator").strip().lstrip("@") or "tiktok_creator"
+    canonical = str(author.get("nickName") or username).strip() or username
+
+    views = _to_int_or_none(item.get("playCount"))
+    likes = _to_int_or_none(item.get("diggCount"))
+    comments = _to_int_or_none(item.get("commentCount"))
+    shares = _to_int_or_none(item.get("shareCount"))
+    saves = _to_int_or_none(item.get("collectCount"))
+    followers = _to_int_or_none(author.get("fans"))
+
+    iso_date = str(item.get("createTimeISO") or "").strip()
+    if len(iso_date) >= 10 and iso_date[:4].isdigit():
+        post_date: str | None = iso_date[:10]
+    else:
+        ts = _to_int_or_none(item.get("createTime"))
+        post_date = (
+            datetime.fromtimestamp(ts, tz=timezone.utc).strftime("%Y-%m-%d")
+            if ts
+            else None
+        )
+    return ScrapedMetricResult(
+        username=username,
+        kol_canonical_name=canonical,
+        platform="TikTok",
+        deliverable_type="TikTok",
+        link_post=raw_url,
+        normalized_url=norm_url,
+        followers=followers,
+        actual_views=views,
+        likes=likes,
+        comments=comments,
+        shares=shares,
+        saves=saves,
+        post_date=post_date,
+        metrics_status="complete" if views is not None else "partial",
+        metric_source="Clockworks TikTok Scraper (Auto)",
+        remarks="",
+        last_updated_utc=now_utc,
+    )
+
+
 async def auto_discover_and_scrape(
     mode: str,
     queries: list[str],
@@ -1526,16 +1570,23 @@ async def auto_discover_and_scrape(
 ) -> tuple[list[ScrapedMetricResult], int]:
     """
     Zero-link 1-click auto-discovery scraper using Apify:
+    - mode='auto': true zero-input trending KOL discovery without requiring hashtags/usernames.
     - mode='keyword': searches TikTok (apidojo/tiktok-scraper keywords) and Instagram
       (#tag -> apify/instagram-scraper tags, or keyword -> apify/instagram-search-scraper).
     - mode='usernames': fetches latest posts & followers by KOL handles via
       apify/instagram-profile-scraper and apidojo/tiktok-scraper startUrls.
     Protected by strict max_items cap (1..20), 6h TTL cache, and daily budget guard.
     """
-    clean_mode = "usernames" if mode.strip().lower() == "usernames" else "keyword"
+    raw_mode = mode.strip().lower()
     clean_queries = [q.strip() for q in queries if q.strip()]
-    if not clean_queries:
-        return [], 0
+    if raw_mode == "usernames":
+        clean_mode = "usernames"
+        if not clean_queries:
+            return [], 0
+    elif raw_mode == "auto" or not clean_queries:
+        clean_mode = "auto"
+    else:
+        clean_mode = "keyword"
 
     clean_platforms = {p.strip().lower() for p in (platforms or ["tiktok", "instagram"]) if p.strip()}
     capped_items = max(1, min(20, int(max_items)))
@@ -1569,50 +1620,162 @@ async def auto_discover_and_scrape(
         if "tiktok" in clean_platforms:
             allowed_tt = _reserve_apify_budget(capped_items)
             if allowed_tt > 0:
-                if clean_mode == "usernames":
-                    handles = [q.lstrip("@") for q in clean_queries]
-                    tt_input: dict[str, Any] = {
-                        "startUrls": [f"https://www.tiktok.com/@{h}" for h in handles],
-                        "maxItems": allowed_tt,
-                        "includeSearchKeywords": False,
-                    }
-                else:
-                    tt_input = {
-                        "keywords": clean_queries,
-                        "sortType": "RELEVANCE",
-                        "dateRange": "DEFAULT",
-                        "maxItems": allowed_tt,
-                        "includeSearchKeywords": False,
-                    }
-                try:
-                    resp = await client.post(
-                        "https://api.apify.com/v2/acts/apidojo~tiktok-scraper/run-sync-get-dataset-items",
-                        params={"token": eff_token},
-                        json=tt_input,
-                        timeout=90.0,
-                    )
-                    if resp.status_code < 400 and isinstance(resp.json(), list):
-                        for item in resp.json()[:allowed_tt]:
-                            if not isinstance(item, dict):
-                                continue
-                            vid = str(item.get("id") or "")
-                            ch = item.get("channel") if isinstance(item.get("channel"), dict) else {}
-                            handle = str(ch.get("username") or "").strip().lstrip("@")
-                            raw_u = (
-                                str(item.get("postPage") or item.get("webVideoUrl") or "").strip()
-                                or (f"https://www.tiktok.com/@{handle}/video/{vid}" if handle and vid else str(item.get("inputSource") or ""))
+                if clean_mode == "auto":
+                    auto_queries = clean_queries[:2] if clean_queries else ["fyp indonesia", "review skincare indonesia"]
+                    tt_added = 0
+                    try:
+                        resp = await client.post(
+                            "https://api.apify.com/v2/acts/clockworks~tiktok-scraper/run-sync-get-dataset-items",
+                            params={"token": eff_token},
+                            json={
+                                "searchQueries": auto_queries,
+                                "resultsPerPage": min(12, max(6, allowed_tt * 2)),
+                                "proxyCountryCode": "ID",
+                                "shouldDownloadVideos": False,
+                                "shouldDownloadCovers": False,
+                                "shouldDownloadAvatars": False,
+                                "scrapeRelatedVideos": False,
+                            },
+                            timeout=90.0,
+                        )
+                        if resp.status_code < 400 and isinstance(resp.json(), list):
+                            for item in resp.json():
+                                if tt_added >= allowed_tt:
+                                    break
+                                if not isinstance(item, dict) or item.get("noResults"):
+                                    continue
+                                author = item.get("authorMeta") if isinstance(item.get("authorMeta"), dict) else {}
+                                handle = str(author.get("name") or "").strip().lstrip("@")
+                                vid = str(item.get("id") or "").strip()
+                                raw_u = str(item.get("webVideoUrl") or "").strip() or (
+                                    f"https://www.tiktok.com/@{handle}/video/{vid}" if handle and vid else ""
+                                )
+                                if raw_u:
+                                    parsed = _parse_clockworks_tiktok_item(item, raw_u, normalize_post_url(raw_u))
+                                    if parsed.actual_views is not None or parsed.likes is not None:
+                                        collected.append(parsed)
+                                        tt_added += 1
+                    except Exception:
+                        pass
+                    if tt_added == 0:
+                        try:
+                            resp = await client.post(
+                                "https://api.apify.com/v2/acts/apidojo~tiktok-scraper/run-sync-get-dataset-items",
+                                params={"token": eff_token},
+                                json={
+                                    "keywords": ["skincare indonesia", "viral indonesia"],
+                                    "sortType": "RELEVANCE",
+                                    "dateRange": "DEFAULT",
+                                    "maxItems": allowed_tt,
+                                    "includeSearchKeywords": False,
+                                },
+                                timeout=90.0,
                             )
-                            if raw_u:
-                                parsed = _parse_apidojo_tiktok_item(item, raw_u, normalize_post_url(raw_u))
-                                if parsed.actual_views is not None or parsed.likes is not None:
-                                    collected.append(parsed)
-                except Exception:
-                    pass
+                            if resp.status_code < 400 and isinstance(resp.json(), list):
+                                for item in resp.json()[:allowed_tt]:
+                                    if not isinstance(item, dict) or item.get("noResults"):
+                                        continue
+                                    vid = str(item.get("id") or "")
+                                    ch = item.get("channel") if isinstance(item.get("channel"), dict) else {}
+                                    handle = str(ch.get("username") or "").strip().lstrip("@")
+                                    raw_u = (
+                                        str(item.get("postPage") or item.get("webVideoUrl") or "").strip()
+                                        or (f"https://www.tiktok.com/@{handle}/video/{vid}" if handle and vid else str(item.get("inputSource") or ""))
+                                    )
+                                    if raw_u:
+                                        parsed = _parse_apidojo_tiktok_item(item, raw_u, normalize_post_url(raw_u))
+                                        if parsed.actual_views is not None or parsed.likes is not None:
+                                            collected.append(parsed)
+                        except Exception:
+                            pass
+                else:
+                    if clean_mode == "usernames":
+                        handles = [q.lstrip("@") for q in clean_queries]
+                        tt_input: dict[str, Any] = {
+                            "startUrls": [f"https://www.tiktok.com/@{h}" for h in handles],
+                            "maxItems": allowed_tt,
+                            "includeSearchKeywords": False,
+                        }
+                    else:
+                        tt_input = {
+                            "keywords": clean_queries,
+                            "sortType": "RELEVANCE",
+                            "dateRange": "DEFAULT",
+                            "maxItems": allowed_tt,
+                            "includeSearchKeywords": False,
+                        }
+                    try:
+                        resp = await client.post(
+                            "https://api.apify.com/v2/acts/apidojo~tiktok-scraper/run-sync-get-dataset-items",
+                            params={"token": eff_token},
+                            json=tt_input,
+                            timeout=90.0,
+                        )
+                        if resp.status_code < 400 and isinstance(resp.json(), list):
+                            for item in resp.json()[:allowed_tt]:
+                                if not isinstance(item, dict) or item.get("noResults"):
+                                    continue
+                                vid = str(item.get("id") or "")
+                                ch = item.get("channel") if isinstance(item.get("channel"), dict) else {}
+                                handle = str(ch.get("username") or "").strip().lstrip("@")
+                                raw_u = (
+                                    str(item.get("postPage") or item.get("webVideoUrl") or "").strip()
+                                    or (f"https://www.tiktok.com/@{handle}/video/{vid}" if handle and vid else str(item.get("inputSource") or ""))
+                                )
+                                if raw_u:
+                                    parsed = _parse_apidojo_tiktok_item(item, raw_u, normalize_post_url(raw_u))
+                                    if parsed.actual_views is not None or parsed.likes is not None:
+                                        collected.append(parsed)
+                    except Exception:
+                        pass
 
         if "instagram" in clean_platforms:
             allowed_ig = _reserve_apify_budget(capped_items)
             if allowed_ig > 0:
-                if clean_mode == "usernames":
+                if clean_mode == "auto":
+                    ig_auto_found = 0
+                    ig_query = clean_queries[0] if clean_queries else "skincare indonesia"
+                    try:
+                        resp = await client.post(
+                            "https://api.apify.com/v2/acts/apify~instagram-search-scraper/run-sync-get-dataset-items",
+                            params={"token": eff_token},
+                            json={
+                                "search": ig_query,
+                                "searchType": "popular",
+                                "searchLimit": min(10, max(5, allowed_ig * 2)),
+                            },
+                            timeout=90.0,
+                        )
+                        if resp.status_code < 400 and isinstance(resp.json(), list):
+                            for item in resp.json():
+                                if ig_auto_found >= allowed_ig:
+                                    break
+                                if isinstance(item, dict) and (item.get("shortCode") or item.get("url")):
+                                    raw_u = str(item.get("url") or f"https://www.instagram.com/p/{item.get('shortCode')}/")
+                                    collected.append(_parse_instagram_apify_item(item, raw_u, normalize_post_url(raw_u)))
+                                    ig_auto_found += 1
+                    except Exception:
+                        pass
+                    if ig_auto_found == 0:
+                        try:
+                            resp = await client.post(
+                                "https://api.apify.com/v2/acts/apify~instagram-scraper/run-sync-get-dataset-items",
+                                params={"token": eff_token},
+                                json={
+                                    "directUrls": ["https://www.instagram.com/explore/tags/reelsindonesia/"],
+                                    "resultsType": "posts",
+                                    "resultsLimit": allowed_ig,
+                                },
+                                timeout=90.0,
+                            )
+                            if resp.status_code < 400 and isinstance(resp.json(), list):
+                                for item in resp.json()[:allowed_ig]:
+                                    if isinstance(item, dict) and (item.get("shortCode") or item.get("url")):
+                                        raw_u = str(item.get("url") or f"https://www.instagram.com/p/{item.get('shortCode')}/")
+                                        collected.append(_parse_instagram_apify_item(item, raw_u, normalize_post_url(raw_u)))
+                        except Exception:
+                            pass
+                elif clean_mode == "usernames":
                     handles = [q.lstrip("@") for q in clean_queries]
                     try:
                         resp = await client.post(

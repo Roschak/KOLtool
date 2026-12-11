@@ -44,8 +44,16 @@ const AUTO_INTERVAL_OPTIONS = [
   { value: 1440, label: "Auto-Scrape Harian (24 Jam)" },
 ];
 
-type DiscoverMode = "keyword" | "usernames";
+type DiscoverMode = "auto" | "keyword" | "usernames";
 type PlatformScope = "both" | "tiktok" | "instagram";
+
+const AUTO_NICHE_PRESETS = [
+  { value: "", label: "Otomatis (Tren KOL Umum)" },
+  { value: "skincare indonesia", label: "Skincare & Beauty" },
+  { value: "kuliner viral indonesia", label: "Kuliner & F&B" },
+  { value: "fashion ootd indonesia", label: "Fashion & Lifestyle" },
+  { value: "gadget review indonesia", label: "Gadget & Tech" },
+];
 
 export function AutoScraperPage({
   session,
@@ -56,10 +64,9 @@ export function AutoScraperPage({
   onScrapedItems,
   onNavigateTab,
 }: AutoScraperPageProps) {
-  const [discoverMode, setDiscoverMode] = useState<DiscoverMode>("keyword");
-  const [queryText, setQueryText] = useState(() =>
-    currentDataset.config.brandName !== "KOL Campaign" ? currentDataset.config.brandName : ""
-  );
+  const [discoverMode, setDiscoverMode] = useState<DiscoverMode>("auto");
+  const [autoPresetQuery, setAutoPresetQuery] = useState<string>("");
+  const [queryText, setQueryText] = useState("");
   const [platformScope, setPlatformScope] = useState<PlatformScope>(defaultPlatform);
   const [maxItems, setMaxItems] = useState<number>(defaultMaxItems);
   const [showManualUrls, setShowManualUrls] = useState(false);
@@ -157,21 +164,14 @@ export function AutoScraperPage({
       .map((s) => s.trim())
       .filter(Boolean);
 
-    const effectiveQueries =
-      rawQueries.length > 0
-        ? rawQueries
-        : discoverMode === "usernames"
-          ? folderHandles.slice(0, 10)
-          : [];
-
     setErrorMsg(null);
     setStatusMsg(null);
     setBusy(true);
     try {
-      if (effectiveQueries.length > 0) {
+      if (discoverMode === "auto") {
         const res = await backendAutoDiscoverScrape(session, activeFolderName, {
-          mode: discoverMode,
-          queries: effectiveQueries,
+          mode: "auto",
+          queries: autoPresetQuery ? [autoPresetQuery] : [],
           platforms: resolvePlatforms(),
           maxItems,
           apifyToken,
@@ -181,21 +181,34 @@ export function AutoScraperPage({
         return;
       }
 
-      if (folderUrls.length > 0) {
-        const res = await backendScrapeUrls(session, activeFolderName, folderUrls, {
-          apifyToken,
-          igAccessToken: igToken,
-          forceRefresh,
-        });
-        applyScrapeResult(res, "1-Klik Sync Folder");
+      if (discoverMode === "usernames") {
+        const handleQueries = rawQueries.length > 0 ? rawQueries : folderHandles.slice(0, 10);
+        if (handleQueries.length > 0) {
+          const res = await backendAutoDiscoverScrape(session, activeFolderName, {
+            mode: "usernames",
+            queries: handleQueries,
+            platforms: resolvePlatforms(),
+            maxItems,
+            apifyToken,
+            forceRefresh,
+          });
+          applyScrapeResult(res, "1-Klik Auto-Scraper");
+          return;
+        }
+        setErrorMsg("Ketik username KOL terlebih dahulu (contoh: suwongsofamily, mattos_fan).");
         return;
       }
 
-      setErrorMsg(
-        discoverMode === "keyword"
-          ? "Ketik kata kunci brand atau hashtag terlebih dahulu (contoh: cicaplast atau #skincare)."
-          : "Ketik username KOL terlebih dahulu (contoh: suwongsofamily, mattos_fan)."
-      );
+      // discoverMode === "keyword": if user typed brand/hashtag use it, otherwise auto-scrape without requiring input!
+      const res = await backendAutoDiscoverScrape(session, activeFolderName, {
+        mode: rawQueries.length > 0 ? "keyword" : "auto",
+        queries: rawQueries,
+        platforms: resolvePlatforms(),
+        maxItems,
+        apifyToken,
+        forceRefresh,
+      });
+      applyScrapeResult(res, "1-Klik Auto-Scraper");
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "Auto-Scraping gagal.");
     } finally {
@@ -203,15 +216,14 @@ export function AutoScraperPage({
     }
   }, [
     queryText,
+    autoPresetQuery,
     activeFolderName,
     discoverMode,
     folderHandles,
-    folderUrls,
     session,
     platformScope,
     maxItems,
     apifyToken,
-    igToken,
     forceRefresh,
     applyScrapeResult,
   ]);
@@ -292,7 +304,7 @@ export function AutoScraperPage({
     const ms = autoIntervalMin * 60 * 1000;
     const timer = window.setInterval(() => {
       if (busy) return;
-      if (queryText.trim()) {
+      if (discoverMode === "auto" || queryText.trim()) {
         void handleOneClickAutoDiscover();
       } else if (folderUrls.length > 0 || folderHandles.length > 0) {
         void handleOneClickSyncFolder();
@@ -302,6 +314,7 @@ export function AutoScraperPage({
   }, [
     autoIntervalMin,
     busy,
+    discoverMode,
     queryText,
     folderUrls.length,
     folderHandles.length,
@@ -319,12 +332,12 @@ export function AutoScraperPage({
             </div>
             <div>
               <h2 className="text-base font-bold text-slate-900">
-                Auto-Scraper Sosial Media (Tanpa Input Link Manual)
+                Auto-Scraper Sosial Media (Tanpa Input Hashtag, User, atau Link)
               </h2>
               <p className="text-xs text-slate-500">
-                Cukup ketik <strong>Kata Kunci / Hashtag / Username KOL</strong> atau{" "}
-                <strong>1-Klik Sync Folder</strong> — sistem otomatis mencari &amp; menarik angka
-                real ke folder <strong className="text-slate-800">{activeFolderName}</strong>.
+                Langsung klik <strong>1-Klik: Auto-Scrape Sekarang</strong> tanpa mengetik apa pun —
+                sistem otomatis mencari konten kreator TikTok &amp; Instagram dan menarik angka real ke
+                folder <strong className="text-slate-800">{activeFolderName}</strong>.
               </p>
             </div>
           </div>
@@ -341,14 +354,25 @@ export function AutoScraperPage({
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
+                onClick={() => setDiscoverMode("auto")}
+                className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-lg px-3 text-xs font-semibold transition ${discoverMode === "auto"
+                  ? "bg-slate-900 text-white"
+                  : "border border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+                  }`}
+              >
+                <Zap className="h-3.5 w-3.5 text-sky-400" />
+                Auto Otomatis (Tanpa Input)
+              </button>
+              <button
+                type="button"
                 onClick={() => setDiscoverMode("keyword")}
-                className={`inline-flex min-h-[34px] items-center gap-1.5 rounded-lg px-3 text-xs font-semibold transition ${discoverMode === "keyword"
+                className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-lg px-3 text-xs font-semibold transition ${discoverMode === "keyword"
                   ? "bg-slate-900 text-white"
                   : "border border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
                   }`}
               >
                 <Hash className="h-3.5 w-3.5" />
-                Auto-Cari Brand / Hashtag
+                Brand / Hashtag (Opsional)
               </button>
               <button
                 type="button"
@@ -358,36 +382,56 @@ export function AutoScraperPage({
                     setQueryText(folderHandles.slice(0, 10).join(", "));
                   }
                 }}
-                className={`inline-flex min-h-[34px] items-center gap-1.5 rounded-lg px-3 text-xs font-semibold transition ${discoverMode === "usernames"
+                className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-lg px-3 text-xs font-semibold transition ${discoverMode === "usernames"
                   ? "bg-slate-900 text-white"
                   : "border border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
                   }`}
               >
                 <Users className="h-3.5 w-3.5" />
-                Auto dari Username KOL ({folderHandles.length} di folder)
+                Username KOL ({folderHandles.length} di folder)
               </button>
             </div>
 
             <div className="grid gap-2.5 sm:grid-cols-12">
               <div className="sm:col-span-6">
-                <label className="block text-xs">
-                  <span className="font-semibold text-slate-800">
-                    {discoverMode === "keyword"
-                      ? "Nama Brand / Produk / Hashtag (tanpa perlu URL!)"
-                      : "Username / Handle KOL (pisahkan koma atau baris baru)"}
-                  </span>
-                  <input
-                    type="text"
-                    value={queryText}
-                    onChange={(e) => setQueryText(e.target.value)}
-                    placeholder={
-                      discoverMode === "keyword"
-                        ? "Contoh: cicaplast atau #skincareviral"
-                        : "Contoh: suwongsofamily, mattos_fan"
-                    }
-                    className="mt-1 min-h-[44px] w-full rounded-lg border border-slate-200 bg-white px-3 text-base text-slate-900 focus:border-slate-900 focus:outline-none sm:min-h-[42px] sm:text-xs"
-                  />
-                </label>
+                {discoverMode === "auto" ? (
+                  <label className="block text-xs">
+                    <span className="font-semibold text-slate-800">
+                      Kategori Otomatis (Tidak perlu ketik hashtag/user!)
+                    </span>
+                    <select
+                      aria-label="Kategori Auto-Scrape"
+                      value={autoPresetQuery}
+                      onChange={(e) => setAutoPresetQuery(e.target.value)}
+                      className="mt-1 min-h-[44px] w-full rounded-lg border border-slate-200 bg-white px-2.5 text-base font-medium text-slate-800 sm:min-h-[42px] sm:text-xs"
+                    >
+                      {AUTO_NICHE_PRESETS.map((opt) => (
+                        <option key={opt.label} value={opt.value}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                ) : (
+                  <label className="block text-xs">
+                    <span className="font-semibold text-slate-800">
+                      {discoverMode === "keyword"
+                        ? "Nama Brand / Hashtag (Opsional — kosongkan untuk auto)"
+                        : "Username / Handle KOL (pisahkan koma atau baris baru)"}
+                    </span>
+                    <input
+                      type="text"
+                      value={queryText}
+                      onChange={(e) => setQueryText(e.target.value)}
+                      placeholder={
+                        discoverMode === "keyword"
+                          ? "Kosongkan saja untuk auto, atau ketik mis. cicaplast"
+                          : "Contoh: suwongsofamily, mattos_fan"
+                      }
+                      className="mt-1 min-h-[44px] w-full rounded-lg border border-slate-200 bg-white px-3 text-base text-slate-900 focus:border-slate-900 focus:outline-none sm:min-h-[42px] sm:text-xs"
+                    />
+                  </label>
+                )}
               </div>
 
               <div className="sm:col-span-3">

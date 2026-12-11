@@ -646,14 +646,15 @@ def create_app(db_path: Path | None = None) -> FastAPI:
                 except ValueError as exc:
                     raise HTTPException(status_code=400, detail=str(exc)) from exc
         else:
-            if not body.queries:
+            if clean_mode == "usernames" and not body.queries:
                 raise HTTPException(
                     status_code=400,
-                    detail="Masukkan minimal 1 Kata Kunci / Hashtag atau Username KOL.",
+                    detail="Masukkan minimal 1 Username KOL.",
                 )
+            effective_mode = "auto" if (clean_mode == "auto" or not body.queries) else clean_mode
             try:
                 results, duplicates_skipped = await auto_discover_and_scrape(
-                    mode=clean_mode,
+                    mode=effective_mode,
                     queries=body.queries,
                     platforms=body.platforms,
                     max_items=body.max_items,

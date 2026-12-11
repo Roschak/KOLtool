@@ -138,6 +138,7 @@ describe("UI SSR / Render Smoke Audit (Zero Runtime Exceptions)", () => {
       />
     );
     expect(scraperHtml).toContain("Auto-Scraper Sosial Media");
+    expect(scraperHtml).toContain("Auto Otomatis (Tanpa Input)");
     expect(scraperHtml).toContain("Mode Auto-Scrape Berkala");
 
     const accountHtml = renderToString(

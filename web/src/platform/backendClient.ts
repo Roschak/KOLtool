@@ -768,7 +768,7 @@ export async function backendAutoDiscoverScrape(
   session: BackendAuthSession,
   campaignName: string,
   options: {
-    mode: "keyword" | "usernames" | "folder_sync";
+    mode: "auto" | "keyword" | "usernames" | "folder_sync";
     queries?: string[];
     platforms?: Array<"tiktok" | "instagram">;
     maxItems?: number;
