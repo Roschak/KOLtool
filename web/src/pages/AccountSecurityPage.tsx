@@ -5,18 +5,25 @@ import {
   KeyRound,
   RefreshCw,
   ShieldCheck,
+  SlidersHorizontal,
+  Trash2,
   UserPlus,
 } from "lucide-react";
 import { useEffect, useState } from "react";
 import {
   backendAdminCreateUser,
+  backendAdminGetSupabaseStatus,
   backendAdminInitSupabaseBucket,
   backendAdminListUsers,
   backendAdminResetUserPassword,
+  backendAdminRunRetentionCleanup,
   backendChangeOwnPassword,
+  backendFetchScraperStatus,
   type BackendAuthSession,
   type BackendDeviceInfo,
   type BackendUserSummary,
+  type ScraperBudgetStatus,
+  type SupabaseAdminStatus,
 } from "../platform/backendClient";
 
 interface AccountSecurityPageProps {
@@ -25,6 +32,7 @@ interface AccountSecurityPageProps {
   onlyOnlineDevices: boolean;
   onToggleOnlyOnline: (next: boolean) => void;
   onRefreshDevices: () => Promise<void>;
+  onOpenDisplaySettings?: () => void;
 }
 
 export function AccountSecurityPage({
@@ -33,6 +41,7 @@ export function AccountSecurityPage({
   onlyOnlineDevices,
   onToggleOnlyOnline,
   onRefreshDevices,
+  onOpenDisplaySettings,
 }: AccountSecurityPageProps) {
   const [currentOwnPass, setCurrentOwnPass] = useState("");
   const [newOwnPass, setNewOwnPass] = useState("");
@@ -43,16 +52,24 @@ export function AccountSecurityPage({
   const [adminUsers, setAdminUsers] = useState<BackendUserSummary[]>([]);
   const [resetTargetId, setResetTargetId] = useState<string | null>(null);
   const [resetTargetPass, setResetTargetPass] = useState("");
+  const [supabaseStatus, setSupabaseStatus] = useState<SupabaseAdminStatus | null>(null);
+  const [scraperStatus, setScraperStatus] = useState<ScraperBudgetStatus | null>(null);
 
   const [busy, setBusy] = useState(false);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  const loadAdminUsers = async () => {
+  const loadAdminOverview = async () => {
     if (session.role !== "superadmin") return;
     try {
-      const list = await backendAdminListUsers(session);
+      const [list, sb, sc] = await Promise.all([
+        backendAdminListUsers(session),
+        backendAdminGetSupabaseStatus(session).catch(() => null),
+        backendFetchScraperStatus(session).catch(() => null),
+      ]);
       setAdminUsers(list);
+      if (sb) setSupabaseStatus(sb);
+      if (sc) setScraperStatus(sc);
     } catch {
       // Ignore transient errors
     }
@@ -60,7 +77,7 @@ export function AccountSecurityPage({
 
   useEffect(() => {
     if (session.role === "superadmin") {
-      void loadAdminUsers();
+      void loadAdminOverview();
     }
   }, [session.token, session.role]);
 
@@ -102,7 +119,7 @@ export function AccountSecurityPage({
       const created = await backendAdminCreateUser(session, newUserEmail, newUserPass, "agency");
       setNewUserEmail("");
       setNewUserPass("");
-      await loadAdminUsers();
+      await loadAdminOverview();
       setStatusMsg(`Akun Agency baru berhasil dibuat: ${created.email} (maks. 3 device aktif).`);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "Gagal membuat akun agency.");
@@ -123,7 +140,7 @@ export function AccountSecurityPage({
       const res = await backendAdminResetUserPassword(session, target.id, resetTargetPass);
       setResetTargetId(null);
       setResetTargetPass("");
-      await loadAdminUsers();
+      await loadAdminOverview();
       setStatusMsg(
         `Password akun ${res.email} di-reset (${res.revoked_sessions} sesi aktif dicabut — user wajib login ulang).`
       );
@@ -140,6 +157,7 @@ export function AccountSecurityPage({
     setBusy(true);
     try {
       const res = await backendAdminInitSupabaseBucket(session);
+      await loadAdminOverview();
       setStatusMsg(
         res.configured
           ? `Supabase bucket "${res.bucket}": ${res.status}.`
@@ -147,6 +165,22 @@ export function AccountSecurityPage({
       );
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "Gagal memeriksa bucket Supabase.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRunCleanup = async () => {
+    setErrorMsg(null);
+    setStatusMsg(null);
+    setBusy(true);
+    try {
+      const res = await backendAdminRunRetentionCleanup(session);
+      setStatusMsg(
+        `Pembersihan retensi 90 hari selesai: ${res.purged_count} folder kadaluarsa dihapus.`
+      );
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Gagal menjalankan pembersihan 90 hari.");
     } finally {
       setBusy(false);
     }
@@ -310,7 +344,7 @@ export function AccountSecurityPage({
               <button
                 type="button"
                 disabled={busy}
-                onClick={() => void loadAdminUsers()}
+                onClick={() => void loadAdminOverview()}
                 className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-indigo-300 bg-white px-3 text-xs font-medium text-indigo-900 hover:bg-indigo-100"
               >
                 <RefreshCw className="h-3.5 w-3.5" />
@@ -412,6 +446,81 @@ export function AccountSecurityPage({
               ))}
             </div>
           )}
+        </section>
+      )}
+
+      {/* Superadmin System, Storage & Settings Controls */}
+      {session.role === "superadmin" && (
+        <section className="rounded-xl border border-slate-200 bg-white p-5">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-3">
+            <div className="flex items-center gap-2">
+              <SlidersHorizontal className="h-5 w-5 text-sky-600" />
+              <div>
+                <h3 className="text-sm font-bold text-slate-900">
+                  Pengaturan Sistem, Penyimpanan &amp; Kuota Scraper
+                </h3>
+                <p className="text-xs text-slate-500">
+                  Kontrol database Supabase, pembersihan folder otomatis per 3 bulan, kuota Apify,
+                  dan preferensi tampilan.
+                </p>
+              </div>
+            </div>
+            {onOpenDisplaySettings && (
+              <button
+                type="button"
+                onClick={onOpenDisplaySettings}
+                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-slate-900 px-3.5 text-xs font-semibold text-white hover:bg-slate-800"
+              >
+                <SlidersHorizontal className="h-3.5 w-3.5" />
+                Atur Kecerahan &amp; Dark Mode
+              </button>
+            )}
+          </div>
+
+          <div className="mt-4 grid gap-3 sm:grid-cols-3 text-xs">
+            <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3">
+              <p className="text-[11px] font-medium text-slate-500">Database &amp; Storage</p>
+              <p className="mt-1 text-sm font-bold uppercase text-slate-900">
+                {supabaseStatus?.database_backend ?? "Checking..."}
+              </p>
+              <p className="mt-0.5 text-[11px] text-slate-600">
+                Bucket:{" "}
+                <strong>{supabaseStatus?.bucket_name ?? "kol-pulse-reports"}</strong> (
+                {supabaseStatus?.configured ? "Aktif" : "Belum diset"})
+              </p>
+            </div>
+
+            <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3">
+              <p className="text-[11px] font-medium text-slate-500">Kuota Harian Apify Scraper</p>
+              <p className="mt-1 text-sm font-bold text-slate-900 tabular-nums">
+                {scraperStatus
+                  ? `${scraperStatus.daily_paid_items_used} / ${scraperStatus.daily_paid_items_limit} item`
+                  : "Checking..."}
+              </p>
+              <p className="mt-0.5 text-[11px] text-slate-600">
+                Token: {scraperStatus?.apify_configured ? "Aktif (.env)" : "Belum ada"} · Cache{" "}
+                {scraperStatus?.cache_ttl_hours ?? 6} jam
+              </p>
+            </div>
+
+            <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3 flex flex-col justify-between gap-2">
+              <div>
+                <p className="text-[11px] font-medium text-slate-500">Retensi Folder (3 Bulan)</p>
+                <p className="mt-0.5 text-[11px] text-slate-600">
+                  Hapus manual folder campaign yang sudah melewati 90 hari.
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void handleRunCleanup()}
+                className="inline-flex min-h-[36px] items-center justify-center gap-1.5 rounded-lg border border-rose-200 bg-white px-3 text-xs font-semibold text-rose-700 hover:bg-rose-50 disabled:opacity-50"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                Bersihkan Folder &gt; 90 Hari
+              </button>
+            </div>
+          </div>
         </section>
       )}
 

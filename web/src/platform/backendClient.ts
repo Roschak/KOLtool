@@ -289,6 +289,44 @@ export async function backendAdminInitSupabaseBucket(
   };
 }
 
+export interface SupabaseAdminStatus {
+  database_backend: string;
+  configured: boolean;
+  supabase_url: string | null;
+  bucket_name: string;
+}
+
+export async function backendAdminGetSupabaseStatus(
+  session: BackendAuthSession
+): Promise<SupabaseAdminStatus> {
+  const res = await fetch(`${session.baseUrl}/api/admin/supabase/status`, {
+    method: "GET",
+    headers: { Authorization: `Bearer ${session.token}` },
+  });
+  if (res.status === 401) throw new BackendUnauthorizedError();
+  if (!res.ok) throw new Error("Gagal memeriksa status Supabase.");
+  return (await res.json()) as SupabaseAdminStatus;
+}
+
+export async function backendAdminRunRetentionCleanup(
+  session: BackendAuthSession
+): Promise<{ purged_count: number; purged_campaign_ids: string[]; executed_at_utc: string }> {
+  const res = await fetch(`${session.baseUrl}/api/admin/run-retention-cleanup`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${session.token}` },
+  });
+  if (res.status === 401) throw new BackendUnauthorizedError();
+  if (!res.ok) {
+    const err = (await res.json().catch(() => ({}))) as { detail?: string };
+    throw new Error(err.detail ?? "Gagal menjalankan pembersihan retensi 90 hari.");
+  }
+  return (await res.json()) as {
+    purged_count: number;
+    purged_campaign_ids: string[];
+    executed_at_utc: string;
+  };
+}
+
 export async function backendFetchDevices(
   session: BackendAuthSession,
   onlineOnly = false

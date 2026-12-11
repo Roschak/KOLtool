@@ -16,6 +16,7 @@ import type {
 
 interface DisplaySettingsModalProps {
   open: boolean;
+  isSuperadmin?: boolean;
   prefs: UserPreferences;
   onUpdate: (patch: Partial<UserPreferences>) => void;
   onReset: () => void;
@@ -24,6 +25,7 @@ interface DisplaySettingsModalProps {
 
 export function DisplaySettingsModal({
   open,
+  isSuperadmin = false,
   prefs,
   onUpdate,
   onReset,
@@ -191,7 +193,8 @@ export function DisplaySettingsModal({
             </div>
           </div>
 
-          {/* 4. Pengaturan Kerja Cepat (Workflow Shortcuts) */}
+          {/* 4. Pengaturan Kerja Cepat (Workflow Shortcuts — khusus akun operasional Agency) */}
+          {!isSuperadmin && (
           <div className="space-y-3 rounded-xl border border-slate-200 bg-slate-50/70 p-3.5">
             <p className="font-semibold text-slate-800">Otomatisasi &amp; Kenyamanan Kerja</p>
 
@@ -266,6 +269,7 @@ export function DisplaySettingsModal({
               </select>
             </label>
           </div>
+          )}
         </div>
 
         <div className="mt-5 flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 pt-3">

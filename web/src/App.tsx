@@ -93,17 +93,24 @@ export function DashboardShell({
   onResetPrefs,
   onToggleDarkLight,
 }: DashboardShellProps) {
-  const [activeTab, setActiveTab] = useState<TabId>(() => prefs.defaultTab);
+  const isSuperadmin = session.role === "superadmin";
+  const [activeTab, setActiveTab] = useState<TabId>(() =>
+    isSuperadmin ? "account" : prefs.defaultTab
+  );
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [runtimePlatform] = useState(() => detectRuntimePlatform());
   const [onlyOnlineDevices, setOnlyOnlineDevices] = useState(true);
   const [devices, setDevices] = useState<BackendDeviceInfo[]>(() => session.activeDevices ?? []);
   const store = useCampaignStore(
     session.email,
-    session,
+    isSuperadmin ? null : session,
     prefs.realtimeSyncSec * 1000
   );
   const isDarkActive = resolveEffectiveDark(prefs.theme);
+
+  useEffect(() => {
+    setActiveTab(isSuperadmin ? "account" : prefs.defaultTab);
+  }, [session.token, isSuperadmin]);
 
   const refreshDevices = useCallback(
     async (onlineOnlyVal = onlyOnlineDevices) => {
@@ -177,20 +184,22 @@ export function DashboardShell({
     triggerFileDownload(blob, `${safeName}_Final_Report.xlsx`);
   };
 
-  const sidebarItems: Array<{ id: TabId; label: string; icon: typeof LayoutDashboard }> = [
-    ...BOTTOM_NAV_ITEMS,
-    {
-      id: "account",
-      label: session.role === "superadmin" ? "Akun & Superadmin" : "Akun & Device",
-      icon: ShieldCheck,
-    },
-    { id: "guide", label: "Panduan Pemakaian", icon: BookOpen },
-  ];
+  const sidebarItems: Array<{ id: TabId; label: string; icon: typeof LayoutDashboard }> = isSuperadmin
+    ? [
+        { id: "account", label: "Kelola Akun & Sistem", icon: ShieldCheck },
+        { id: "guide", label: "Panduan Pemakaian", icon: BookOpen },
+      ]
+    : [
+        ...BOTTOM_NAV_ITEMS,
+        { id: "account", label: "Akun & Device", icon: ShieldCheck },
+        { id: "guide", label: "Panduan Pemakaian", icon: BookOpen },
+      ];
 
   const showGlobalFilters =
+    !isSuperadmin &&
     store.dataset.deliverables.length > 0 &&
     (activeTab === "overview" || activeTab === "kols" || activeTab === "content");
-  const isSampleDemo = store.dataset.sourceFileName.startsWith("Simulasi");
+  const isSampleDemo = !isSuperadmin && store.dataset.sourceFileName.startsWith("Simulasi");
 
   return (
     <div className="min-h-screen overflow-x-clip bg-slate-50 text-slate-900 lg:flex">
@@ -202,7 +211,9 @@ export function DashboardShell({
           </div>
           <div className="min-w-0">
             <p className="truncate text-sm font-bold tracking-tight text-slate-900">KOL Pulse</p>
-            <p className="truncate text-[11px] text-slate-500">Analytics & Auto-Scraper</p>
+            <p className="truncate text-[11px] text-slate-500">
+              {isSuperadmin ? "Superadmin Console" : "Analytics & Auto-Scraper"}
+            </p>
           </div>
         </div>
 
@@ -279,19 +290,25 @@ export function DashboardShell({
             <div className="min-w-0">
               <div className="flex items-center gap-2">
                 <h1 className="truncate text-base font-bold text-slate-900 lg:text-lg">
-                  {store.dataset.config.brandName} — {store.dataset.config.subCategory}
+                  {isSuperadmin
+                    ? "Panel Kontrol Superadmin — Akun & Pengaturan"
+                    : `${store.dataset.config.brandName} — ${store.dataset.config.subCategory}`}
                 </h1>
                 {isSampleDemo && (
                   <span className="shrink-0 rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-amber-800">
                     Demo
                   </span>
                 )}
-                <span className="hidden rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-600 sm:inline-block">
-                  {store.dataset.config.gridMonth}
-                </span>
+                {!isSuperadmin && (
+                  <span className="hidden rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-600 sm:inline-block">
+                    {store.dataset.config.gridMonth}
+                  </span>
+                )}
               </div>
               <p className="truncate text-xs text-slate-500">
-                Sumber: {store.dataset.sourceFileName} · Akun: {session.email} ({session.role})
+                {isSuperadmin
+                  ? `Mode Khusus Admin Sistem · Akun: ${session.email} (${session.role})`
+                  : `Sumber: ${store.dataset.sourceFileName} · Akun: ${session.email} (${session.role})`}
               </p>
             </div>
 
@@ -348,26 +365,30 @@ export function DashboardShell({
                 <ShieldCheck className="h-3.5 w-3.5" />
                 <span className="hidden sm:inline">Akun</span>
               </button>
-              <button
-                type="button"
-                onClick={() => setActiveTab("scraper")}
-                className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border px-3 text-xs font-medium ${
-                  activeTab === "scraper"
-                    ? "border-sky-700 bg-sky-700 text-white"
-                    : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
-                }`}
-              >
-                <Bot className="h-3.5 w-3.5" />
-                <span className="hidden sm:inline">Auto-Scraper</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => void handleQuickExport()}
-                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-slate-900 px-3 text-xs font-semibold text-white hover:bg-slate-800"
-              >
-                <Download className="h-3.5 w-3.5" />
-                <span className="hidden sm:inline">Export XLSX</span>
-              </button>
+              {!isSuperadmin && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab("scraper")}
+                    className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border px-3 text-xs font-medium ${
+                      activeTab === "scraper"
+                        ? "border-sky-700 bg-sky-700 text-white"
+                        : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+                    }`}
+                  >
+                    <Bot className="h-3.5 w-3.5" />
+                    <span className="hidden sm:inline">Auto-Scraper</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleQuickExport()}
+                    className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-slate-900 px-3 text-xs font-semibold text-white hover:bg-slate-800"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    <span className="hidden sm:inline">Export XLSX</span>
+                  </button>
+                </>
+              )}
               <button
                 type="button"
                 onClick={() => void handleLogout()}
@@ -382,16 +403,18 @@ export function DashboardShell({
 
         {/* Page Body */}
         <main className="mx-auto w-full max-w-7xl flex-1 space-y-4 px-4 pb-24 pt-4 lg:px-6 lg:pb-8">
-          <FolderBar
-            folders={store.folders}
-            activeFolder={store.activeFolder}
-            purgedCount={store.purgedFoldersCount}
-            onSelect={store.selectFolder}
-            onCreate={(name) => {
-              store.createFolder(name);
-            }}
-            onDelete={store.deleteFolder}
-          />
+          {!isSuperadmin && (
+            <FolderBar
+              folders={store.folders}
+              activeFolder={store.activeFolder}
+              purgedCount={store.purgedFoldersCount}
+              onSelect={store.selectFolder}
+              onCreate={(name) => {
+                store.createFolder(name);
+              }}
+              onDelete={store.deleteFolder}
+            />
+          )}
 
           {showGlobalFilters && (
             <FilterBar
@@ -405,7 +428,7 @@ export function DashboardShell({
             />
           )}
 
-          {activeTab === "overview" && (
+          {!isSuperadmin && activeTab === "overview" && (
             <OverviewPage
               config={store.dataset.config}
               overview={store.overview}
@@ -421,11 +444,11 @@ export function DashboardShell({
             />
           )}
 
-          {activeTab === "kols" && (
+          {!isSuperadmin && activeTab === "kols" && (
             <KolPerformancePage kols={store.kolSummaries} tiers={store.tierBreakdown} />
           )}
 
-          {activeTab === "content" && (
+          {!isSuperadmin && activeTab === "content" && (
             <ContentPerformancePage
               rows={store.filteredDeliverables}
               bestContent={store.overview.bestContent}
@@ -434,7 +457,7 @@ export function DashboardShell({
             />
           )}
 
-          {activeTab === "scraper" && (
+          {!isSuperadmin && activeTab === "scraper" && (
             <AutoScraperPage
               session={session}
               activeFolderName={store.activeFolder.name}
@@ -446,7 +469,7 @@ export function DashboardShell({
             />
           )}
 
-          {activeTab === "import" && (
+          {!isSuperadmin && activeTab === "import" && (
             <Suspense
               fallback={
                 <div className="rounded-xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-500">
@@ -466,7 +489,7 @@ export function DashboardShell({
             </Suspense>
           )}
 
-          {activeTab === "export" && (
+          {!isSuperadmin && activeTab === "export" && (
             <ReportExportPage
               dataset={store.dataset}
               overview={store.overview}
@@ -474,7 +497,7 @@ export function DashboardShell({
             />
           )}
 
-          {activeTab === "account" && (
+          {(isSuperadmin ? activeTab !== "guide" : activeTab === "account") && (
             <AccountSecurityPage
               session={session}
               devices={devices}
@@ -484,6 +507,7 @@ export function DashboardShell({
                 void refreshDevices(val);
               }}
               onRefreshDevices={() => refreshDevices(onlyOnlineDevices)}
+              onOpenDisplaySettings={onUpdatePrefs ? () => setSettingsOpen(true) : undefined}
             />
           )}
 
@@ -494,6 +518,7 @@ export function DashboardShell({
       {onUpdatePrefs && onResetPrefs && (
         <DisplaySettingsModal
           open={settingsOpen}
+          isSuperadmin={isSuperadmin}
           prefs={prefs}
           onUpdate={onUpdatePrefs}
           onReset={onResetPrefs}
@@ -506,28 +531,67 @@ export function DashboardShell({
         aria-label="Navigasi Mobile"
         className="no-print safe-pb fixed inset-x-0 bottom-0 z-40 border-t border-slate-200 bg-white/95 backdrop-blur-md lg:hidden"
       >
-        <div className="grid grid-cols-6">
-          {BOTTOM_NAV_ITEMS.map((item) => {
-            const Icon = item.icon;
-            const active = activeTab === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => setActiveTab(item.id)}
-                className={`relative flex min-h-[54px] flex-col items-center justify-center gap-0.5 px-1 py-1.5 text-[10px] font-medium transition-transform active:scale-95 ${
-                  active ? "text-slate-900" : "text-slate-400 hover:text-slate-700"
-                }`}
-              >
-                {active && (
-                  <span className="absolute top-0 h-0.5 w-8 rounded-full bg-slate-900" />
-                )}
-                <Icon className={`h-4 w-4 ${active ? "stroke-[2.2]" : "stroke-[1.75]"}`} />
-                <span className="max-w-full truncate">{item.shortLabel}</span>
-              </button>
-            );
-          })}
-        </div>
+        {isSuperadmin ? (
+          <div className="grid grid-cols-3">
+            <button
+              type="button"
+              onClick={() => setActiveTab("account")}
+              className={`relative flex min-h-[54px] flex-col items-center justify-center gap-0.5 px-1 py-1.5 text-[10px] font-medium transition-transform active:scale-95 ${
+                activeTab !== "guide" ? "text-slate-900" : "text-slate-400 hover:text-slate-700"
+              }`}
+            >
+              {activeTab !== "guide" && (
+                <span className="absolute top-0 h-0.5 w-8 rounded-full bg-slate-900" />
+              )}
+              <ShieldCheck className="h-4 w-4" />
+              <span>Akun &amp; Sistem</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setSettingsOpen(true)}
+              className="relative flex min-h-[54px] flex-col items-center justify-center gap-0.5 px-1 py-1.5 text-[10px] font-medium text-slate-500 transition-transform hover:text-slate-900 active:scale-95"
+            >
+              <SlidersHorizontal className="h-4 w-4" />
+              <span>Tampilan</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab("guide")}
+              className={`relative flex min-h-[54px] flex-col items-center justify-center gap-0.5 px-1 py-1.5 text-[10px] font-medium transition-transform active:scale-95 ${
+                activeTab === "guide" ? "text-slate-900" : "text-slate-400 hover:text-slate-700"
+              }`}
+            >
+              {activeTab === "guide" && (
+                <span className="absolute top-0 h-0.5 w-8 rounded-full bg-slate-900" />
+              )}
+              <BookOpen className="h-4 w-4" />
+              <span>Panduan</span>
+            </button>
+          </div>
+        ) : (
+          <div className="grid grid-cols-6">
+            {BOTTOM_NAV_ITEMS.map((item) => {
+              const Icon = item.icon;
+              const active = activeTab === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => setActiveTab(item.id)}
+                  className={`relative flex min-h-[54px] flex-col items-center justify-center gap-0.5 px-1 py-1.5 text-[10px] font-medium transition-transform active:scale-95 ${
+                    active ? "text-slate-900" : "text-slate-400 hover:text-slate-700"
+                  }`}
+                >
+                  {active && (
+                    <span className="absolute top-0 h-0.5 w-8 rounded-full bg-slate-900" />
+                  )}
+                  <Icon className={`h-4 w-4 ${active ? "stroke-[2.2]" : "stroke-[1.75]"}`} />
+                  <span className="max-w-full truncate">{item.shortLabel}</span>
+                </button>
+              );
+            })}
+          </div>
+        )}
       </nav>
     </div>
   );

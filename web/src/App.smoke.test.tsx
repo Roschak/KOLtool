@@ -56,21 +56,39 @@ describe("UI SSR / Render Smoke Audit (Zero Runtime Exceptions)", () => {
     expect(html).not.toContain("superadmin@");
   });
 
-  it("renders authenticated DashboardShell cleanly in neutral empty state with Auto-Scraper & Superadmin nav", () => {
-    const html = renderToString(
+  it("renders Superadmin strictly as Account & System Settings console, and Agency with full campaign tabs", () => {
+    const superadminHtml = renderToString(
       <DashboardShell
         session={MOCK_SUPERADMIN_SESSION}
         onSessionUpdate={() => {}}
         onSignedOut={() => {}}
       />
     );
-    expect(html).toContain("KOL Pulse");
-    expect(html).toContain("Auto-Scraper");
-    expect(html).toContain("Akun &amp; Superadmin");
-    expect(html).toContain("Siap Mengolah Data Campaign KOL Anda");
-    expect(html).toContain("Panduan Pemakaian");
-    expect(html).not.toContain("ROCHE");
-    expect(html).not.toContain("Cicaplast");
+    expect(superadminHtml).toContain("KOL Pulse");
+    expect(superadminHtml).toContain("Panel Kontrol Superadmin");
+    expect(superadminHtml).toContain("Kelola Akun &amp; Sistem");
+    expect(superadminHtml).toContain("Panel Superadmin");
+    expect(superadminHtml).toContain("Pengaturan Sistem, Penyimpanan &amp; Kuota Scraper");
+    expect(superadminHtml).toContain("Panduan Pemakaian");
+    expect(superadminHtml).not.toContain("Auto-Scraper");
+    expect(superadminHtml).not.toContain("Folder Campaign:");
+    expect(superadminHtml).not.toContain("Export XLSX");
+
+    const agencyHtml = renderToString(
+      <DashboardShell
+        session={{ ...MOCK_SUPERADMIN_SESSION, role: "agency", email: "team1@kolpulse.local" }}
+        onSessionUpdate={() => {}}
+        onSignedOut={() => {}}
+      />
+    );
+    expect(agencyHtml).toContain("KOL Pulse");
+    expect(agencyHtml).toContain("Auto-Scraper");
+    expect(agencyHtml).toContain("Akun &amp; Device");
+    expect(agencyHtml).toContain("Siap Mengolah Data Campaign KOL Anda");
+    expect(agencyHtml).toContain("Panduan Pemakaian");
+    expect(agencyHtml).not.toContain("Panel Superadmin");
+    expect(agencyHtml).not.toContain("ROCHE");
+    expect(agencyHtml).not.toContain("Cicaplast");
   });
 
   it("renders all 6 pages cleanly with synthetic sample campaign data", () => {
