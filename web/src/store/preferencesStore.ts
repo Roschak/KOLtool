@@ -105,7 +105,7 @@ export function applyPreferencesToDocument(prefs: UserPreferences): void {
 
   const metaTheme = document.querySelector('meta[name="theme-color"]');
   if (metaTheme) {
-    metaTheme.setAttribute("content", isDark ? "#141210" : "#0F172A");
+    metaTheme.setAttribute("content", isDark ? "#09090b" : "#0F172A");
   }
 }
 
