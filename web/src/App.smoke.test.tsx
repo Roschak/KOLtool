@@ -66,7 +66,7 @@ describe("UI SSR / Render Smoke Audit (Zero Runtime Exceptions)", () => {
     );
     expect(superadminHtml).toContain("KOL Pulse");
     expect(superadminHtml).toContain("kol-sidebar");
-    expect(superadminHtml).not.toContain("lg:bg-white");
+    expect(superadminHtml).toContain("lg:bg-white");
     expect(superadminHtml).toContain("Panel Kontrol Superadmin");
     expect(superadminHtml).toContain("Kelola Akun &amp; Sistem");
     expect(superadminHtml).toContain("Panel Superadmin");

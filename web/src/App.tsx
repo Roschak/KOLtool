@@ -204,7 +204,7 @@ export function DashboardShell({
   return (
     <div className="min-h-screen overflow-x-clip bg-slate-50 text-slate-900 lg:flex">
       {/* Desktop Sidebar */}
-      <aside className="kol-sidebar no-print hidden lg:sticky lg:top-0 lg:flex lg:h-screen lg:w-64 lg:shrink-0 lg:flex-col lg:overflow-y-auto lg:border-r lg:border-slate-200">
+      <aside className="kol-sidebar no-print hidden lg:sticky lg:top-0 lg:flex lg:h-screen lg:w-64 lg:shrink-0 lg:flex-col lg:overflow-y-auto lg:border-r lg:border-slate-200 lg:bg-white">
         <div className="flex h-16 items-center gap-2.5 border-b border-slate-200 px-5">
           <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-slate-900 text-sky-400">
             <BarChart3 className="h-5 w-5" />
