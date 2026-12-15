@@ -1329,7 +1329,8 @@ def test_vercel_serverless_compatibility_and_parity(monkeypatch: Any) -> None:
     assert h_json["status"] == "needs_env"
 
     assert login_503.status_code == 503
-    assert "SUPABASE_URL" in login_503.json()["detail"]
+    assert "pemeliharaan" in login_503.json()["detail"]
+    assert "SUPABASE_URL" not in login_503.json()["detail"]
 
     # Deterministic secret key fallback when SUPABASE_SECRET_KEY is provided
     monkeypatch.setenv("SUPABASE_SECRET_KEY", "sb_secret_unit_test_dummy_value")

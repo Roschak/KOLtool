@@ -188,9 +188,8 @@ def create_app(db_path: Path | None = None) -> FastAPI:
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                 detail=(
-                    "Backend cloud Vercel belum tersambung ke Supabase. "
-                    "Buka Vercel -> Project Settings -> Environment Variables, tambahkan "
-                    "SUPABASE_URL, SUPABASE_SECRET_KEY, KOL_SECRET_KEY, dan APIFY_API_TOKEN lalu Redeploy."
+                    "Layanan sedang dalam pemeliharaan atau konfigurasi server belum aktif. "
+                    "Silakan coba beberapa saat lagi atau hubungi administrator."
                 ),
             )
 

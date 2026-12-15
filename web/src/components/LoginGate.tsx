@@ -84,7 +84,7 @@ export function LoginGate({ initialNotice, onAuthenticated }: LoginGateProps) {
         setErrorMsg("Server Backend merespons dengan status error.");
       } else if (info.serverless && info.supabase_configured === false) {
         setErrorMsg(
-          "Server Cloud Vercel aktif, tetapi Environment Variables Supabase belum diisi di Vercel (SUPABASE_URL, SUPABASE_SECRET_KEY, KOL_SECRET_KEY, APIFY_API_TOKEN)."
+          "Server sedang dalam pemeliharaan sementara. Silakan coba beberapa saat lagi atau hubungi administrator."
         );
       } else {
         setStatusMsg(`Server Backend siap (${baseUrl || "Same-Origin Cloud"}).`);
@@ -260,7 +260,7 @@ export function LoginGate({ initialNotice, onAuthenticated }: LoginGateProps) {
               className="inline-flex items-center gap-1.5 font-medium text-slate-600 hover:text-slate-900"
             >
               <Server className="h-3.5 w-3.5" />
-              {showServerConfig ? "Sembunyikan Alamat Server Backend" : "Atur Server Backend / Tunnel"}
+              {showServerConfig ? "Sembunyikan Pengaturan Server" : "Pengaturan Koneksi Server"}
             </button>
 
             {showServerConfig && (
