@@ -1254,3 +1254,86 @@ def test_follower_enrichment_preserves_exact_views_and_ig_profile_url(monkeypatc
             assert prof_res.username == "suwongsofamily"
 
     asyncio.run(_run())
+
+
+def test_vercel_serverless_compatibility_and_parity(monkeypatch: Any) -> None:
+    import sys
+
+    from app.auth import _get_secret_key
+    from app.db import get_db_path
+    from app.scraper_service import _apify_timeout
+
+    repo_root = Path(__file__).resolve().parents[2]
+    backend_app_dir = repo_root / "backend" / "app"
+    web_kol_app_dir = repo_root / "web" / "api" / "kol_app"
+    assert web_kol_app_dir.exists()
+
+    backend_py = sorted(p.name for p in backend_app_dir.glob("*.py"))
+    web_py = sorted(p.name for p in web_kol_app_dir.glob("*.py"))
+    assert backend_py == web_py
+    for fname in backend_py:
+        assert (backend_app_dir / fname).read_text(encoding="utf-8") == (
+            web_kol_app_dir / fname
+        ).read_text(encoding="utf-8"), f"Parity mismatch in {fname}"
+
+    web_api_dir = repo_root / "web" / "api"
+    assert (web_api_dir / "index.py").exists()
+    sys.path.insert(0, str(web_api_dir))
+    try:
+        import index as vercel_index  # type: ignore[import-not-found]
+
+        route_paths = {getattr(r, "path", "") for r in vercel_index.app.routes}
+        assert "/health" in route_paths
+        assert "/api/auth/login" in route_paths
+        assert "/api/campaigns/{campaign_id}/auto-scrape" in route_paths
+    finally:
+        sys.path.remove(str(web_api_dir))
+
+    # Serverless mode checks (VERCEL=1)
+    monkeypatch.setenv("VERCEL", "1")
+    monkeypatch.delenv("KOL_DB_PATH", raising=False)
+    monkeypatch.delenv("SUPABASE_URL", raising=False)
+    monkeypatch.delenv("SUPABASE_SECRET_KEY", raising=False)
+    monkeypatch.delenv("SUPABASE_SERVICE_ROLE_KEY", raising=False)
+    monkeypatch.delenv("KOL_SECRET_KEY", raising=False)
+
+    import tempfile
+
+    assert get_db_path() == Path(tempfile.gettempdir()) / "kol_pulse.db"
+    assert _apify_timeout(90.0) == 25.0
+
+    # Without Supabase in serverless, /health returns needs_env and /api/auth/login returns 503 guidance
+    serverless_app = create_app()
+
+    async def _call_serverless() -> tuple[httpx.Response, httpx.Response]:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=serverless_app), base_url="http://testserver"
+        ) as client:
+            h = await client.get("/health")
+            lg = await client.post(
+                "/api/auth/login",
+                json={
+                    "email": "agent1@koltool.com",
+                    "password": "SomePassword123",
+                    "device_id": "dev-aida-1",
+                    "device_name": "Laptop Aida 1",
+                },
+            )
+            return h, lg
+
+    health, login_503 = asyncio.run(_call_serverless())
+    assert health.status_code == 200
+    h_json = health.json()
+    assert h_json["serverless"] is True
+    assert h_json["supabase_configured"] is False
+    assert h_json["status"] == "needs_env"
+
+    assert login_503.status_code == 503
+    assert "SUPABASE_URL" in login_503.json()["detail"]
+
+    # Deterministic secret key fallback when SUPABASE_SECRET_KEY is provided
+    monkeypatch.setenv("SUPABASE_SECRET_KEY", "sb_secret_unit_test_dummy_value")
+    k1 = _get_secret_key()
+    k2 = _get_secret_key()
+    assert len(k1) == 32
+    assert k1 == k2

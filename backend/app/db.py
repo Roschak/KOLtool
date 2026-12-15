@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import sqlite3
+import tempfile
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -25,7 +26,11 @@ def expiry_iso(days: int = RETENTION_DAYS) -> str:
 
 def get_db_path() -> Path:
     env_path = os.environ.get("KOL_DB_PATH")
-    return Path(env_path) if env_path else DEFAULT_DB_PATH
+    if env_path:
+        return Path(env_path)
+    if os.environ.get("VERCEL") == "1" or os.environ.get("KOL_SERVERLESS", "").strip().lower() == "true":
+        return Path(tempfile.gettempdir()) / "kol_pulse.db"
+    return DEFAULT_DB_PATH
 
 
 def init_db(db_path: Path | None = None) -> Path:

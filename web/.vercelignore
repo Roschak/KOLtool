@@ -7,3 +7,6 @@ node_modules
 *.xls
 *.csv
 coverage
+__pycache__
+**/__pycache__
+*.pyc

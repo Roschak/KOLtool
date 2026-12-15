@@ -147,19 +147,60 @@ class AutoDiscoverScrapeBody(BaseModel):
     force_refresh: bool = False
 
 
+def is_serverless_runtime() -> bool:
+    return (
+        os.environ.get("VERCEL") == "1"
+        or os.environ.get("KOL_SERVERLESS", "").strip().lower() == "true"
+    )
+
+
 def _allowed_origins() -> list[str]:
     raw = os.environ.get(
         "KOL_CORS_ORIGINS",
         "http://localhost:5173,http://127.0.0.1:5173,http://localhost:4173",
     )
-    return [origin.strip() for origin in raw.split(",") if origin.strip()]
+    origins = [origin.strip() for origin in raw.split(",") if origin.strip()]
+    for env_key in ("VERCEL_URL", "VERCEL_PROJECT_PRODUCTION_URL"):
+        host = os.environ.get(env_key, "").strip().removeprefix("https://").removeprefix("http://")
+        if host:
+            candidate = f"https://{host}"
+            if candidate not in origins:
+                origins.append(candidate)
+    return origins
+
+
+class _UnconfiguredServerlessRepo:
+    backend_name = "unconfigured"
 
 
 def create_app(db_path: Path | None = None) -> FastAPI:
-    repo = get_repository(db_path=db_path)
+    serverless = db_path is None and is_serverless_runtime()
+    supabase_cfg = load_supabase_config()
+    serverless_missing_supabase = serverless and not supabase_cfg.is_storage_ready
+    repo: Any = (
+        _UnconfiguredServerlessRepo()
+        if serverless_missing_supabase
+        else get_repository(db_path=db_path)
+    )
+
+    def _ensure_cloud_db_ready() -> None:
+        if serverless_missing_supabase:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail=(
+                    "Backend cloud Vercel belum tersambung ke Supabase. "
+                    "Buka Vercel -> Project Settings -> Environment Variables, tambahkan "
+                    "SUPABASE_URL, SUPABASE_SECRET_KEY, KOL_SECRET_KEY, dan APIFY_API_TOKEN lalu Redeploy."
+                ),
+            )
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
+        if serverless:
+            _app.state.supabase_bucket_status = None
+            yield
+            return
+
         try:
             _app.state.supabase_bucket_status = await ensure_supabase_bucket_exists()
         except Exception as exc:
@@ -209,6 +250,7 @@ def create_app(db_path: Path | None = None) -> FastAPI:
     def require_auth(
         authorization: Annotated[str | None, Header()] = None,
     ) -> AuthContext:
+        _ensure_cloud_db_ready()
         if not authorization or not authorization.lower().startswith("bearer "):
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
@@ -234,16 +276,20 @@ def create_app(db_path: Path | None = None) -> FastAPI:
         return ctx
 
     @app.get("/health")
-    def health() -> dict[str, str]:
+    def health() -> dict[str, Any]:
+        cfg = load_supabase_config()
         return {
-            "status": "ok",
+            "status": "needs_env" if serverless_missing_supabase else "ok",
             "service": "kol-pulse-backend",
             "database": repo.backend_name,
+            "supabase_configured": cfg.is_storage_ready,
+            "serverless": serverless,
             "time_utc": utc_iso(),
         }
 
     @app.post("/api/auth/register", status_code=status.HTTP_201_CREATED)
     def api_register(body: RegisterBody) -> dict[str, str]:
+        _ensure_cloud_db_ready()
         allow_public = os.environ.get("KOL_ALLOW_PUBLIC_REGISTER", "false").strip().lower() == "true"
         if not allow_public:
             raise HTTPException(
@@ -314,6 +360,7 @@ def create_app(db_path: Path | None = None) -> FastAPI:
 
     @app.post("/api/auth/login")
     def api_login(body: LoginBody, request: Request) -> dict[str, Any]:
+        _ensure_cloud_db_ready()
         client_host = request.client.host if request.client else "unknown"
         rate_key = f"{client_host}:{body.email.strip().lower()}"
         try:

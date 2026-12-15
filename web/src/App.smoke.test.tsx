@@ -23,7 +23,11 @@ import { ImportDataPage } from "./pages/ImportDataPage";
 import { KolPerformancePage } from "./pages/KolPerformancePage";
 import { OverviewPage } from "./pages/OverviewPage";
 import { ReportExportPage } from "./pages/ReportExportPage";
-import type { BackendAuthSession } from "./platform/backendClient";
+import {
+  isLoopbackUrl,
+  resolveDefaultBackendUrl,
+  type BackendAuthSession,
+} from "./platform/backendClient";
 
 const MOCK_SUPERADMIN_SESSION: BackendAuthSession = {
   baseUrl: "http://127.0.0.1:8000",
@@ -210,19 +214,61 @@ describe("UI SSR / Render Smoke Audit (Zero Runtime Exceptions)", () => {
     expect(settingsHtml).toContain("Halaman Awal Setelah Login");
   });
 
-  it("validates vercel.json schema and SPA rewrite configuration", () => {
+  it("validates vercel.json schema, API serverless routing, and SPA fallback", () => {
     const vercelPath = path.resolve(__dirname, "../vercel.json");
     expect(fs.existsSync(vercelPath)).toBe(true);
     const parsed = JSON.parse(fs.readFileSync(vercelPath, "utf8")) as {
       framework?: string;
       buildCommand?: string;
       outputDirectory?: string;
+      functions?: Record<string, { maxDuration?: number }>;
       rewrites?: Array<{ source: string; destination: string }>;
     };
     expect(parsed.framework).toBe("vite");
     expect(parsed.buildCommand).toBe("npm run build");
     expect(parsed.outputDirectory).toBe("dist");
-    expect(parsed.rewrites?.[0]?.destination).toBe("/index.html");
+    expect(parsed.functions?.["api/index.py"]?.maxDuration).toBe(60);
+    expect(parsed.rewrites).toEqual(
+      expect.arrayContaining([
+        { source: "/health", destination: "/api/index.py" },
+        { source: "/api/(.*)", destination: "/api/index.py" },
+      ])
+    );
+    expect(parsed.rewrites?.[parsed.rewrites.length - 1]?.destination).toBe("/index.html");
+  });
+
+  it("resolves same-origin cloud backend URL for remote browsers and detects stale loopback", () => {
+    expect(
+      resolveDefaultBackendUrl("", {
+        hostname: "koltool-pi.vercel.app",
+        origin: "https://koltool-pi.vercel.app",
+      })
+    ).toBe("https://koltool-pi.vercel.app");
+
+    expect(
+      resolveDefaultBackendUrl("https://your-tunnel-or-backend-url.example.com", {
+        hostname: "koltool-pi.vercel.app",
+        origin: "https://koltool-pi.vercel.app",
+      })
+    ).toBe("https://koltool-pi.vercel.app");
+
+    expect(
+      resolveDefaultBackendUrl("", {
+        hostname: "localhost",
+        origin: "http://localhost:5173",
+      })
+    ).toBe("http://127.0.0.1:8000");
+
+    expect(
+      resolveDefaultBackendUrl("https://api.kolpulse.id/", {
+        hostname: "koltool-pi.vercel.app",
+        origin: "https://koltool-pi.vercel.app",
+      })
+    ).toBe("https://api.kolpulse.id");
+
+    expect(isLoopbackUrl("http://127.0.0.1:8000")).toBe(true);
+    expect(isLoopbackUrl("http://localhost:8000")).toBe(true);
+    expect(isLoopbackUrl("https://koltool-pi.vercel.app")).toBe(false);
   });
 
   it("renders Overview, KOL, and Content pages safely on empty dataset (0 rows)", () => {

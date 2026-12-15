@@ -33,9 +33,16 @@ class RateLimitError(Exception):
 
 def _get_secret_key() -> bytes:
     raw = os.environ.get("KOL_SECRET_KEY", "").strip()
-    if len(raw) < 32 or "ganti-dengan" in raw.lower():
-        return _RUNTIME_DEV_SECRET.encode("utf-8")
-    return raw.encode("utf-8")
+    if len(raw) >= 32 and "ganti-dengan" not in raw.lower():
+        return raw.encode("utf-8")
+    # Deterministic fallback across serverless cold starts when Supabase secret is configured
+    sb_secret = (
+        os.environ.get("SUPABASE_SECRET_KEY", "").strip()
+        or os.environ.get("SUPABASE_SERVICE_ROLE_KEY", "").strip()
+    )
+    if sb_secret:
+        return hashlib.sha256(f"kol_pulse_session_key:{sb_secret}".encode("utf-8")).digest()
+    return _RUNTIME_DEV_SECRET.encode("utf-8")
 
 
 def check_login_rate_limit(rate_key: str) -> None:

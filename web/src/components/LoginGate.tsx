@@ -10,8 +10,11 @@ import {
 } from "lucide-react";
 import { useState, type FormEvent } from "react";
 import {
-  backendHealthCheck,
+  backendHealthDetails,
   backendLogin,
+  isLocalBrowserHost,
+  isLoopbackUrl,
+  resolveDefaultBackendUrl,
   type BackendAuthSession,
   type BackendDeviceInfo,
 } from "../platform/backendClient";
@@ -24,14 +27,20 @@ interface LoginGateProps {
 const BACKEND_URL_STORAGE_KEY = "kol_pulse_backend_url_v1";
 
 function loadInitialBackendUrl(): string {
-  const envUrl = import.meta.env.VITE_BACKEND_URL?.trim();
+  const defaultUrl = resolveDefaultBackendUrl();
   try {
     const saved = localStorage.getItem(BACKEND_URL_STORAGE_KEY)?.trim();
-    if (saved) return saved;
+    if (saved) {
+      if (!isLocalBrowserHost() && isLoopbackUrl(saved)) {
+        localStorage.removeItem(BACKEND_URL_STORAGE_KEY);
+      } else {
+        return saved;
+      }
+    }
   } catch {
     // Ignore storage unavailability
   }
-  return envUrl || "http://127.0.0.1:8000";
+  return defaultUrl;
 }
 
 export function LoginGate({ initialNotice, onAuthenticated }: LoginGateProps) {
@@ -70,15 +79,21 @@ export function LoginGate({ initialNotice, onAuthenticated }: LoginGateProps) {
     setStatusMsg(null);
     setBusy(true);
     try {
-      const ok = await backendHealthCheck(baseUrl);
-      setStatusMsg(
-        ok
-          ? `Server Backend siap (${baseUrl}).`
-          : "Server Backend merespons dengan status error."
-      );
+      const info = await backendHealthDetails(baseUrl);
+      if (!info.ok) {
+        setErrorMsg("Server Backend merespons dengan status error.");
+      } else if (info.serverless && info.supabase_configured === false) {
+        setErrorMsg(
+          "Server Cloud Vercel aktif, tetapi Environment Variables Supabase belum diisi di Vercel (SUPABASE_URL, SUPABASE_SECRET_KEY, KOL_SECRET_KEY, APIFY_API_TOKEN)."
+        );
+      } else {
+        setStatusMsg(`Server Backend siap (${baseUrl || "Same-Origin Cloud"}).`);
+      }
     } catch {
       setErrorMsg(
-        `Tidak dapat menjangkau ${baseUrl}. Pastikan Python Backend / Cloudflare Tunnel sedang aktif.`
+        isLoopbackUrl(baseUrl)
+          ? `Tidak dapat menjangkau ${baseUrl}. Gunakan Server Cloud (${resolveDefaultBackendUrl()}) atau pastikan backend lokal aktif.`
+          : `Tidak dapat menjangkau server ${baseUrl}. Periksa koneksi internet Anda lalu coba lagi.`
       );
     } finally {
       setBusy(false);
@@ -105,7 +120,9 @@ export function LoginGate({ initialNotice, onAuthenticated }: LoginGateProps) {
     } catch (err) {
       if (err instanceof TypeError) {
         setErrorMsg(
-          `Koneksi ke ${baseUrl} gagal / terblokir CORS. Pastikan Python Backend sedang menyala di komputer Anda (atau masukkan URL Cloudflare Tunnel di "Atur Server Backend / Tunnel").`
+          isLoopbackUrl(baseUrl) && !isLocalBrowserHost()
+            ? `Alamat backend masih mengarah ke ${baseUrl} (lokal). Klik "Atur Server Backend" lalu reset ke server cloud.`
+            : `Koneksi ke ${baseUrl} gagal / jaringan terputus. Periksa koneksi internet Anda lalu coba lagi.`
         );
       } else {
         setErrorMsg(
@@ -252,17 +269,29 @@ export function LoginGate({ initialNotice, onAuthenticated }: LoginGateProps) {
                   type="url"
                   value={baseUrl}
                   onChange={(e) => handleBaseUrlChange(e.target.value)}
-                  placeholder="http://127.0.0.1:8000 atau https://xxx.trycloudflare.com"
+                  placeholder="https://koltool-pi.vercel.app"
                   className="min-h-[38px] flex-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 text-xs text-slate-900"
                 />
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => void handleCheckServer()}
-                  className="min-h-[38px] rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 hover:bg-slate-50"
-                >
-                  Cek Server
-                </button>
+                <div className="flex gap-1.5">
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void handleCheckServer()}
+                    className="min-h-[38px] rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                  >
+                    Cek Server
+                  </button>
+                  {baseUrl !== resolveDefaultBackendUrl() && (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => handleBaseUrlChange(resolveDefaultBackendUrl())}
+                      className="min-h-[38px] rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-600 hover:bg-slate-50"
+                    >
+                      Reset
+                    </button>
+                  )}
+                </div>
               </div>
             )}
             <p className="mt-2 text-[11px] text-slate-400">

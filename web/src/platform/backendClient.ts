@@ -56,12 +56,46 @@ export function getOrCreateDeviceId(): string {
   }
 }
 
+export function isLoopbackUrl(url: string): boolean {
+  return /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(?::\d+)?(?:\/|$)/i.test(url.trim());
+}
+
+export function isLocalBrowserHost(hostname?: string): boolean {
+  const h = (
+    hostname ?? (typeof window !== "undefined" ? window.location.hostname : "")
+  ).toLowerCase();
+  return h === "localhost" || h === "127.0.0.1" || h === "[::1]";
+}
+
+export function resolveDefaultBackendUrl(
+  envUrl?: string,
+  loc?: { hostname?: string; origin?: string }
+): string {
+  const rawEnv = (envUrl ?? import.meta.env.VITE_BACKEND_URL ?? "").trim();
+  const cleanEnv =
+    rawEnv && !rawEnv.includes("example.com") && !rawEnv.includes("YOUR_") ? rawEnv : "";
+  if (cleanEnv) return normalizeBaseUrl(cleanEnv);
+
+  const hostname =
+    loc?.hostname ?? (typeof window !== "undefined" ? window.location.hostname : "");
+  const origin = loc?.origin ?? (typeof window !== "undefined" ? window.location.origin : "");
+  if (hostname && !isLocalBrowserHost(hostname) && origin.startsWith("http")) {
+    return normalizeBaseUrl(origin);
+  }
+  return "http://127.0.0.1:8000";
+}
+
 export function loadSavedBackendSession(): BackendAuthSession | null {
   try {
     const raw = localStorage.getItem(SESSION_STORAGE_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as BackendAuthSession;
-    return parsed?.token && parsed?.baseUrl ? parsed : null;
+    if (!parsed?.token || typeof parsed.baseUrl !== "string") return null;
+    if (!isLocalBrowserHost() && isLoopbackUrl(parsed.baseUrl)) {
+      localStorage.removeItem(SESSION_STORAGE_KEY);
+      return null;
+    }
+    return parsed;
   } catch {
     return null;
   }
@@ -83,8 +117,23 @@ function normalizeBaseUrl(url: string): string {
   return url.trim().replace(/\/+$/, "");
 }
 
-export async function backendHealthCheck(baseUrl: string): Promise<boolean> {
+export interface BackendHealthResult {
+  ok: boolean;
+  database?: string;
+  supabase_configured?: boolean;
+  serverless?: boolean;
+  status?: string;
+}
+
+export async function backendHealthDetails(baseUrl: string): Promise<BackendHealthResult> {
   const res = await fetch(`${normalizeBaseUrl(baseUrl)}/health`, { method: "GET" });
+  if (!res.ok) return { ok: false };
+  const data = (await res.json().catch(() => ({}))) as Partial<BackendHealthResult>;
+  return { ok: true, ...data };
+}
+
+export async function backendHealthCheck(baseUrl: string): Promise<boolean> {
+  const res = await backendHealthDetails(baseUrl);
   return res.ok;
 }
 

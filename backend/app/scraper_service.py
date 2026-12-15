@@ -24,6 +24,15 @@ _APIFY_DAILY_USAGE: dict[str, int] = {}
 FOLLOWER_CACHE_TTL_SECONDS = 24 * 3600
 
 
+def _apify_timeout(default_seconds: float = 90.0) -> float:
+    if (
+        os.environ.get("VERCEL") == "1"
+        or os.environ.get("KOL_SERVERLESS", "").strip().lower() == "true"
+    ):
+        return min(default_seconds, 25.0)
+    return default_seconds
+
+
 def get_effective_apify_token(explicit_token: str | None = None) -> str:
     return (explicit_token or "").strip() or os.environ.get("APIFY_API_TOKEN", "").strip()
 
@@ -651,7 +660,7 @@ async def fetch_instagram_apify_batch(
             "resultsType": "posts",
             "resultsLimit": 1,
         },
-        timeout=90.0,
+        timeout=_apify_timeout(90.0),
     )
     if resp.status_code >= 400:
         return {}
@@ -767,7 +776,7 @@ async def fetch_tiktok_apify_batch(
             "maxItems": len(targets),
             "includeSearchKeywords": False,
         },
-        timeout=90.0,
+        timeout=_apify_timeout(90.0),
     )
     if resp.status_code >= 400:
         return {}
@@ -1242,7 +1251,7 @@ async def _enrich_missing_followers(
                     "https://api.apify.com/v2/acts/clockworks~tiktok-scraper/run-sync-get-dataset-items",
                     params={"token": apify_token},
                     json={"postURLs": sample_urls, "resultsPerPage": 1},
-                    timeout=60.0,
+                    timeout=_apify_timeout(60.0),
                 )
                 if resp.status_code < 400 and isinstance(resp.json(), list):
                     for item in resp.json():
@@ -1264,7 +1273,7 @@ async def _enrich_missing_followers(
                     "https://api.apify.com/v2/acts/apify~instagram-profile-scraper/run-sync-get-dataset-items",
                     params={"token": apify_token},
                     json={"usernames": missing_ig[:allowed_ig]},
-                    timeout=60.0,
+                    timeout=_apify_timeout(60.0),
                 )
                 if resp.status_code < 400 and isinstance(resp.json(), list):
                     for prof in resp.json():
@@ -1386,7 +1395,7 @@ async def scrape_batch(
                         "https://api.apify.com/v2/acts/apify~instagram-profile-scraper/run-sync-get-dataset-items",
                         params={"token": eff_token},
                         json={"usernames": handles},
-                        timeout=90.0,
+                        timeout=_apify_timeout(90.0),
                     )
                     if resp.status_code < 400 and isinstance(resp.json(), list):
                         by_uname = {
@@ -1636,7 +1645,7 @@ async def auto_discover_and_scrape(
                                 "shouldDownloadAvatars": False,
                                 "scrapeRelatedVideos": False,
                             },
-                            timeout=90.0,
+                            timeout=_apify_timeout(90.0),
                         )
                         if resp.status_code < 400 and isinstance(resp.json(), list):
                             for item in resp.json():
@@ -1669,7 +1678,7 @@ async def auto_discover_and_scrape(
                                     "maxItems": allowed_tt,
                                     "includeSearchKeywords": False,
                                 },
-                                timeout=90.0,
+                                timeout=_apify_timeout(90.0),
                             )
                             if resp.status_code < 400 and isinstance(resp.json(), list):
                                 for item in resp.json()[:allowed_tt]:
@@ -1709,7 +1718,7 @@ async def auto_discover_and_scrape(
                             "https://api.apify.com/v2/acts/apidojo~tiktok-scraper/run-sync-get-dataset-items",
                             params={"token": eff_token},
                             json=tt_input,
-                            timeout=90.0,
+                            timeout=_apify_timeout(90.0),
                         )
                         if resp.status_code < 400 and isinstance(resp.json(), list):
                             for item in resp.json()[:allowed_tt]:
@@ -1744,7 +1753,7 @@ async def auto_discover_and_scrape(
                                 "searchType": "popular",
                                 "searchLimit": min(10, max(5, allowed_ig * 2)),
                             },
-                            timeout=90.0,
+                            timeout=_apify_timeout(90.0),
                         )
                         if resp.status_code < 400 and isinstance(resp.json(), list):
                             for item in resp.json():
@@ -1766,7 +1775,7 @@ async def auto_discover_and_scrape(
                                     "resultsType": "posts",
                                     "resultsLimit": allowed_ig,
                                 },
-                                timeout=90.0,
+                                timeout=_apify_timeout(90.0),
                             )
                             if resp.status_code < 400 and isinstance(resp.json(), list):
                                 for item in resp.json()[:allowed_ig]:
@@ -1782,7 +1791,7 @@ async def auto_discover_and_scrape(
                             "https://api.apify.com/v2/acts/apify~instagram-profile-scraper/run-sync-get-dataset-items",
                             params={"token": eff_token},
                             json={"usernames": handles},
-                            timeout=90.0,
+                            timeout=_apify_timeout(90.0),
                         )
                         if resp.status_code < 400 and isinstance(resp.json(), list):
                             per_user = max(1, allowed_ig // max(1, len(handles)))
@@ -1837,7 +1846,7 @@ async def auto_discover_and_scrape(
                                     "resultsType": "posts",
                                     "resultsLimit": allowed_ig,
                                 },
-                                timeout=90.0,
+                                timeout=_apify_timeout(90.0),
                             )
                             if resp.status_code < 400 and isinstance(resp.json(), list):
                                 for item in resp.json()[:allowed_ig]:
@@ -1858,7 +1867,7 @@ async def auto_discover_and_scrape(
                                     "searchType": "user",
                                     "searchLimit": min(2, allowed_ig),
                                 },
-                                timeout=90.0,
+                                timeout=_apify_timeout(90.0),
                             )
                             if resp.status_code < 400 and isinstance(resp.json(), list):
                                 for prof in resp.json():
