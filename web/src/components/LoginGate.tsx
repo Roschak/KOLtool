@@ -1,16 +1,13 @@
 import {
   AlertTriangle,
   BarChart3,
-  CheckCircle2,
   KeyRound,
   Lock,
-  Server,
   Shield,
   Smartphone,
 } from "lucide-react";
 import { useState, type FormEvent } from "react";
 import {
-  backendHealthDetails,
   backendLogin,
   isLocalBrowserHost,
   isLoopbackUrl,
@@ -29,14 +26,12 @@ const BACKEND_URL_STORAGE_KEY = "kol_pulse_backend_url_v1";
 function loadInitialBackendUrl(): string {
   const defaultUrl = resolveDefaultBackendUrl();
   try {
-    const saved = localStorage.getItem(BACKEND_URL_STORAGE_KEY)?.trim();
-    if (saved) {
-      if (!isLocalBrowserHost() && isLoopbackUrl(saved)) {
-        localStorage.removeItem(BACKEND_URL_STORAGE_KEY);
-      } else {
-        return saved;
-      }
+    if (!isLocalBrowserHost()) {
+      localStorage.removeItem(BACKEND_URL_STORAGE_KEY);
+      return defaultUrl;
     }
+    const saved = localStorage.getItem(BACKEND_URL_STORAGE_KEY)?.trim();
+    if (saved) return saved;
   } catch {
     // Ignore storage unavailability
   }
@@ -44,21 +39,7 @@ function loadInitialBackendUrl(): string {
 }
 
 export function LoginGate({ initialNotice, onAuthenticated }: LoginGateProps) {
-  const [baseUrl, setBaseUrl] = useState(() => loadInitialBackendUrl());
-  const [showServerConfig, setShowServerConfig] = useState(false);
-
-  const handleBaseUrlChange = (nextUrl: string) => {
-    setBaseUrl(nextUrl);
-    try {
-      if (nextUrl.trim()) {
-        localStorage.setItem(BACKEND_URL_STORAGE_KEY, nextUrl.trim());
-      } else {
-        localStorage.removeItem(BACKEND_URL_STORAGE_KEY);
-      }
-    } catch {
-      // Ignore storage unavailability
-    }
-  };
+  const [baseUrl] = useState(() => loadInitialBackendUrl());
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [deviceName, setDeviceName] = useState(() => {
@@ -71,38 +52,10 @@ export function LoginGate({ initialNotice, onAuthenticated }: LoginGateProps) {
   });
   const [conflictDevices, setConflictDevices] = useState<BackendDeviceInfo[] | null>(null);
   const [busy, setBusy] = useState(false);
-  const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(initialNotice ?? null);
-
-  const handleCheckServer = async () => {
-    setErrorMsg(null);
-    setStatusMsg(null);
-    setBusy(true);
-    try {
-      const info = await backendHealthDetails(baseUrl);
-      if (!info.ok) {
-        setErrorMsg("Server Backend merespons dengan status error.");
-      } else if (info.serverless && info.supabase_configured === false) {
-        setErrorMsg(
-          "Server sedang dalam pemeliharaan sementara. Silakan coba beberapa saat lagi atau hubungi administrator."
-        );
-      } else {
-        setStatusMsg(`Server Backend siap (${baseUrl || "Same-Origin Cloud"}).`);
-      }
-    } catch {
-      setErrorMsg(
-        isLoopbackUrl(baseUrl)
-          ? `Tidak dapat menjangkau ${baseUrl}. Gunakan Server Cloud (${resolveDefaultBackendUrl()}) atau pastikan backend lokal aktif.`
-          : `Tidak dapat menjangkau server ${baseUrl}. Periksa koneksi internet Anda lalu coba lagi.`
-      );
-    } finally {
-      setBusy(false);
-    }
-  };
 
   const submitLogin = async (replaceDeviceId?: string) => {
     setErrorMsg(null);
-    setStatusMsg(null);
     if (!email.trim() || !password) {
       setErrorMsg("Masukkan email dan password akun terlebih dahulu.");
       return;
@@ -120,15 +73,15 @@ export function LoginGate({ initialNotice, onAuthenticated }: LoginGateProps) {
     } catch (err) {
       if (err instanceof TypeError) {
         setErrorMsg(
-          isLoopbackUrl(baseUrl) && !isLocalBrowserHost()
-            ? `Alamat backend masih mengarah ke ${baseUrl} (lokal). Klik "Atur Server Backend" lalu reset ke server cloud.`
-            : `Koneksi ke ${baseUrl} gagal / jaringan terputus. Periksa koneksi internet Anda lalu coba lagi.`
+          isLoopbackUrl(baseUrl)
+            ? "Tidak dapat terhubung ke server lokal. Pastikan backend sedang berjalan."
+            : "Koneksi ke server gagal / jaringan terputus. Periksa koneksi internet Anda lalu coba lagi."
         );
       } else {
         setErrorMsg(
           err instanceof Error
             ? err.message
-            : "Gagal menghubungi server login. Periksa koneksi Backend."
+            : "Gagal menghubungi server login. Silakan coba lagi."
         );
       }
     } finally {
@@ -246,57 +199,9 @@ export function LoginGate({ initialNotice, onAuthenticated }: LoginGateProps) {
               <span>{errorMsg}</span>
             </div>
           )}
-          {statusMsg && (
-            <div className="flex items-start gap-2 rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-900">
-              <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
-              <span>{statusMsg}</span>
-            </div>
-          )}
 
-          <div className="border-t border-slate-100 pt-3 text-[11px] text-slate-500">
-            <button
-              type="button"
-              onClick={() => setShowServerConfig((v) => !v)}
-              className="inline-flex items-center gap-1.5 font-medium text-slate-600 hover:text-slate-900"
-            >
-              <Server className="h-3.5 w-3.5" />
-              {showServerConfig ? "Sembunyikan Pengaturan Server" : "Pengaturan Koneksi Server"}
-            </button>
-
-            {showServerConfig && (
-              <div className="mt-2.5 flex flex-col gap-2 sm:flex-row">
-                <input
-                  type="url"
-                  value={baseUrl}
-                  onChange={(e) => handleBaseUrlChange(e.target.value)}
-                  placeholder="https://koltool-pi.vercel.app"
-                  className="min-h-[38px] flex-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 text-xs text-slate-900"
-                />
-                <div className="flex gap-1.5">
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() => void handleCheckServer()}
-                    className="min-h-[38px] rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 hover:bg-slate-50"
-                  >
-                    Cek Server
-                  </button>
-                  {baseUrl !== resolveDefaultBackendUrl() && (
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={() => handleBaseUrlChange(resolveDefaultBackendUrl())}
-                      className="min-h-[38px] rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-600 hover:bg-slate-50"
-                    >
-                      Reset
-                    </button>
-                  )}
-                </div>
-              </div>
-            )}
-            <p className="mt-2 text-[11px] text-slate-400">
-              Pendaftaran publik ditutup. Akun Agency baru dibuat langsung dari dalam Panel Superadmin.
-            </p>
+          <div className="border-t border-slate-100 pt-3 text-[11px] text-slate-400">
+            Pendaftaran publik ditutup. Akun Agency baru dibuat langsung dari dalam Panel Superadmin.
           </div>
         </form>
       </div>

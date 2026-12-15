@@ -58,6 +58,9 @@ describe("UI SSR / Render Smoke Audit (Zero Runtime Exceptions)", () => {
     expect(html).not.toContain("ROCHE");
     expect(html).not.toContain("kolpulse.local");
     expect(html).not.toContain("superadmin@");
+    expect(html).not.toContain("Cek Server");
+    expect(html).not.toContain("Pengaturan Koneksi Server");
+    expect(html).not.toContain("Atur Server Backend");
   });
 
   it("renders Superadmin strictly as Account & System Settings console, and Agency with full campaign tabs", () => {
